@@ -3,11 +3,14 @@
 // projects' list for a project's page, storage.html on a project's origin
 // deletes its stores for the apex. Both are the same site, so neither's
 // storage is partitioned in the other's frame. A frame answers only the
-// origins it lets in, each call on a port of its own.
+// origins it lets in, each call on a port of its own. A channel is a port
+// the frame keeps talking on (a status to follow, a connection).
 type Handler = (caller: string, ...args: never[]) => unknown;
+type ChannelHandler = (caller: string, port: MessagePort, ...args: never[]) => void;
 
 const READY = 'playground-frame-ready';
 const CALL = 'playground-frame-call';
+const OPEN = 'playground-frame-open';
 
 // The page's frames, by URL: loaded once, and kept (a registry frame holds
 // its project's lock for as long as the page lives).
@@ -54,12 +57,33 @@ export async function call<T>(url: string, method: string, ...args: unknown[]): 
   return answer;
 }
 
+// Open channel `method` of the frame at `url`: a port the frame's handler
+// keeps. One it does not let in says { kind: 'refused' } and closes.
+export async function open(url: string, method: string, ...args: unknown[]): Promise<MessagePort> {
+  const target = await frame(url);
+  const channel = new MessageChannel();
+  target.postMessage({ kind: OPEN, method, args }, new URL(url).origin, [channel.port2]);
+  return channel.port1;
+}
+
 // In a frame page: answer calls from the origins `allowed` names (each
 // handler is given the caller's origin first), and tell the parent it may
-// call.
-export function serve(allowed: (origin: string) => boolean, handlers: Record<string, Handler>) {
+// call. `channels`' handlers are given the caller's port next.
+export function serve(
+  allowed: (origin: string) => boolean,
+  handlers: Record<string, Handler>,
+  channels: Record<string, ChannelHandler> = {},
+) {
   window.addEventListener('message', (event) => {
     const port = event.ports[0];
+    if (event.data?.kind === OPEN && port) {
+      const handler = channels[event.data.method];
+      if (!allowed(event.origin) || !handler) {
+        port.postMessage({ kind: 'refused' });
+        port.close();
+      } else handler(event.origin, port, ...(event.data.args as never[]));
+      return;
+    }
     if (event.data?.kind !== CALL || !port) return;
     const handler = handlers[event.data.method];
     if (!allowed(event.origin) || !handler) {
