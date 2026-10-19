@@ -49,7 +49,7 @@ has everything else (`src/shared/lib/site.ts`):
 | --- | --- |
 | `DOMAIN/` | The home page, as above. |
 | `DOMAIN/phoenix`, `/empty`, `/import#DATA` | Make a project, then go to its origin. |
-| `DOMAIN/iex` | A temporary IEx, on the apex (it keeps nothing). |
+| `DOMAIN/iex` | A temporary IEx, on an origin of its own, `iex.DOMAIN` (it keeps nothing; no project's code runs on the apex). |
 | `DOMAIN/ID/` | An older link: goes to `p-ID.DOMAIN/`. |
 | `p-ID.DOMAIN/` | The project: its IDE and nodes. |
 | `v-ID-PORT.DOMAIN/` | The project's preview of its app's PORT, in the IDE ([runtime.md](runtime.md)); opened by itself, not found. |

@@ -13,6 +13,8 @@ import { claimProject, onProjectRelease, takeOverProject } from '@/shared/lib/lo
 import { createProject, isId, type Kind } from '@/shared/lib/projects';
 import { apexPartitioned, getProject, heldOpen, openedProject } from '@/shared/lib/registry';
 import {
+  iexOrigin,
+  iexUrl,
   liveOrigin,
   liveUrl,
   loadSite,
@@ -31,7 +33,8 @@ import '@/styles.css';
 //   /           the projects, and new ones
 //   /ID/        a project
 //   /phoenix    a new Phoenix project; /empty, a new empty one
-//   /iex        a temporary IEx, kept nowhere
+//   /iex        a temporary IEx, kept nowhere (on a project domain, at
+//               iex.DOMAIN)
 //   /import#…   a shared project's link
 //   /live/ID#…  a live session's link, to join it
 //
@@ -47,6 +50,7 @@ async function page(path: string): Promise<ReactNode> {
   // A preview origin (v-ID-PORT) opened by itself: the app is shown in the IDE.
   if (previewSite()) return <NotFound />;
   if (liveOrigin() && !path.startsWith('/live/')) return <NotFound />;
+  if (iexOrigin()) return path === '/' ? temporaryIex() : <NotFound />;
   const own = projectOrigin();
   if (own) return projectPage(own, path);
   const name = path.split('/').filter(Boolean)[0] ?? '';
@@ -63,8 +67,12 @@ async function page(path: string): Promise<ReactNode> {
     return <GuestPage session={session} />;
   }
   if (name === 'iex') {
-    document.title = 'IEx · Elixir Playground';
-    return <ProjectPage project={null} />;
+    // On a project domain, on its own origin.
+    if (onDomain()) {
+      location.replace(iexUrl());
+      return null;
+    }
+    return temporaryIex();
   }
   if (SHORTCUTS[name]) {
     const project = await createProject(SHORTCUTS[name]);
@@ -77,6 +85,11 @@ async function page(path: string): Promise<ReactNode> {
     return null;
   }
   return projectPage(name, path);
+}
+
+function temporaryIex(): ReactNode {
+  document.title = 'IEx · Elixir Playground';
+  return <ProjectPage project={null} />;
 }
 
 // Project `id`'s page, at its path (/ID/, or its own origin's /).

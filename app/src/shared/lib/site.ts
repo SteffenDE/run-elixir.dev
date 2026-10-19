@@ -8,7 +8,9 @@
 // preview has an origin per port of its app (v-ID-PORT.DOMAIN): the app's
 // pages on one port are kept from the IDE's and from its other ports' (as
 // Livebook's notebook outputs, on its second port, are meant to be), and
-// several ports show at once.
+// several ports show at once. A temporary IEx runs on an origin of its own
+// too (iex.DOMAIN), which keeps nothing: never on the apex, which keeps the
+// projects' list.
 import { isId } from './projects';
 
 interface Site {
@@ -23,9 +25,18 @@ interface Site {
   // Which project's preview, and of which port, this origin is
   // (v-ID-PORT.DOMAIN).
   preview: { project: string; port: number } | null;
+  // The temporary IEx's origin (iex.DOMAIN).
+  iex: boolean;
 }
 
-let site: Site = { domain: null, project: null, stray: false, live: null, preview: null };
+let site: Site = {
+  domain: null,
+  project: null,
+  stray: false,
+  live: null,
+  preview: null,
+  iex: false,
+};
 
 // A project's subdomain: p- and its id (p- and a chosen name, later). Every
 // other name under the domain is reserved (www, phoenix, ...).
@@ -34,6 +45,7 @@ const PREFIX = 'p-';
 // session's id (lowercase; ids are base64url), so the host's app in its
 // preview reaches nothing else of the site (docs/collaboration.md).
 const LIVE = 'l-';
+const IEX = 'iex';
 const subdomain = (id: string) => `${PREFIX}${id}`;
 // A project's preview of one port of its app: v-, its id and the port.
 const PREVIEW = /^v-([a-z0-9]{10})-(\d{1,5})$/;
@@ -58,13 +70,21 @@ export async function loadSite(): Promise<void> {
   const host = location.host;
   if (host === domain) {
     if (window.parent === window && apexOnOneOrigin()) return;
-    site = { domain, project: null, stray: false, live: null, preview: null };
+    site = { domain, project: null, stray: false, live: null, preview: null, iex: false };
   } else if (host.endsWith(`.${domain}`)) {
     const name = host.slice(0, -domain.length - 1);
     const live = name.startsWith(LIVE) ? name.slice(LIVE.length) : null;
     const preview = previewName(name);
-    const id = live || preview ? null : idOf(name);
-    site = { domain, project: id, stray: id === null && !live && !preview, live, preview };
+    const iex = name === IEX;
+    const id = live || preview || iex ? null : idOf(name);
+    site = {
+      domain,
+      project: id,
+      stray: id === null && !live && !preview && !iex,
+      live,
+      preview,
+      iex,
+    };
   }
   // Another name for the site (an address): one origin, as without.
 }
@@ -79,6 +99,19 @@ export const strayOrigin = () => site.stray;
 export const liveOrigin = () => site.live !== null;
 // This page is on a project's preview origin: which project and port.
 export const previewSite = () => site.preview;
+// This page is the temporary IEx's origin.
+export const iexOrigin = () => site.iex;
+
+// Where the temporary IEx runs: its own origin on a project domain, else
+// the site's /iex.
+export const iexUrl = () => (site.domain ? `${location.protocol}//${IEX}.${site.domain}/` : '/iex');
+
+// Whether `origin` is the temporary IEx's, on the project domain.
+export function iexOf(origin: string): boolean {
+  if (!site.domain) return false;
+  const { protocol, host } = new URL(origin);
+  return protocol === location.protocol && host === `${IEX}.${site.domain}`;
+}
 
 // Where this project's preview shows a port of its app, with {port} for
 // it, on a project's own origin (v-ID-PORT.DOMAIN); null without one (the
