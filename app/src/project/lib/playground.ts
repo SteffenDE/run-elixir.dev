@@ -23,7 +23,14 @@ import { EPMD_PORT, EpmdRegistry, serveEpmd } from '@/runtime/epmd';
 import { previewOrigin, previewOrigins } from '@/shared/lib/site';
 import { previewRelay } from './previewOrigins';
 import { httpsByFetch } from '@/runtime/https';
-import { dnsTcp, dnsUdp, failure, NXDOMAIN } from '@/runtime/dns';
+import { dnsTcp, dnsUdp } from '@/runtime/dns';
+import {
+  tailnetOutbound,
+  tailnetResolve,
+  tailnetTunnel,
+  tailnetUdp,
+  tailscaleBlocked,
+} from '@/tailscale/client';
 import { built, tailwind } from '@/project/lib/programs/tailwind';
 import { bundled, esbuild } from '@/project/lib/programs/esbuild';
 import { filesChanged } from '@/project/lib/programs/watch';
@@ -356,9 +363,6 @@ function routePeer(connection: Connection, port: number): boolean {
   return true;
 }
 
-// Every name but the hosts file's, unknown (NXDOMAIN), at once.
-const noNames = async (query: Uint8Array) => failure(query, NXDOMAIN);
-
 function nodeServices() {
   return {
     peer: routePeer,
@@ -368,13 +372,18 @@ function nodeServices() {
       [HEX_PORT]: hex,
       [EPMD_PORT]: serveNames,
       // The node's DNS (127.0.0.53, setup.ts), over TCP and UDP.
-      53: dnsTcp(noNames),
+      53: dnsTcp(tailnetResolve),
     },
-    udpServe: { 53: dnsUdp(noNames) },
+    udpServe: { 53: dnsUdp(tailnetResolve) },
+    // TCP and UDP to other hosts: through the tailnet once Tailscale is
+    // set up (docs/tailscale.md), else unreachable.
+    outbound: tailnetOutbound,
+    udp: tailnetUdp(),
     // make waiting for the backend to build a NIF library (NifBuildDialog).
     onnif: (build: NifBuild) => useStore.getState().setNifBuild(build),
-    // The node's HTTPS (ssl to a host name), by the page's fetch().
-    https: httpsByFetch(),
+    // The node's HTTPS (ssl to a host name), by the page's fetch(), or
+    // through the tailnet once Tailscale is set up (docs/tailscale.md).
+    https: httpsByFetch({ tunnel: tailnetTunnel, onblocked: tailscaleBlocked }),
     programs: {
       tailwind,
       esbuild,

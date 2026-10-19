@@ -154,7 +154,7 @@ that caches more.
     all can be cached for good, and a deploy of JavaScript alone keeps
     `r/RID/`.
   - The pages (`index.html`, `preview.html`, `registry.html`,
-    `storage.html`), `sw.js`, `playground.json` and `app/public`'s files
+    `storage.html`, `relay.html`, `tailscale.html`), `sw.js`, `playground.json` and `app/public`'s files
     (`favicon.ico`, `icons/`, `manifest.webmanifest`, `og.png`) keep their
     names, so they should revalidate (ETag or Last-Modified, which Caddy's
     file_server sends). A page names its build and runtime, so it never mixes an older
@@ -177,7 +177,7 @@ certificate, and so a DNS challenge: a Caddy built with its DNS
 provider's module (`xcaddy build --with github.com/caddy-dns/PROVIDER`).
 Every response also carries `Cross-Origin-Resource-Policy: same-site`:
 the apex and a project's origin frame each other's pages (`registry.html`,
-`storage.html`), which `require-corp` lets in only so. Without
+`storage.html`, `tailscale.html`), which `require-corp` lets in only so. Without
 `PLAYGROUND_DOMAIN`, a project is a path (`/ID/`) on one origin.
 
 ## Caddy

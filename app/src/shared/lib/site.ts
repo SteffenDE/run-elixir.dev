@@ -10,7 +10,7 @@
 // Livebook's notebook outputs, on its second port, are meant to be), and
 // several ports show at once. A temporary IEx runs on an origin of its own
 // too (iex.DOMAIN), which keeps nothing: never on the apex, which keeps the
-// projects' list.
+// projects' list and Tailscale's keys (docs/tailscale.md).
 import { isId } from './projects';
 
 interface Site {

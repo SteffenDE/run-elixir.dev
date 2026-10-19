@@ -16,7 +16,8 @@ export default defineConfig({
     assetsDir: '_playground',
     target: 'es2022',
     // The IDE, the preview popped out into its own window, and the frames
-    // the apex and a project's origin call each other through (site.ts).
+    // the apex and a project's origin call each other through (site.ts),
+    // Tailscale's among them (src/tailscale).
     rollupOptions: {
       input: {
         main: 'index.html',
@@ -24,6 +25,7 @@ export default defineConfig({
         registry: 'registry.html',
         storage: 'storage.html',
         relay: 'relay.html',
+        tailscale: 'tailscale.html',
       },
     },
   },

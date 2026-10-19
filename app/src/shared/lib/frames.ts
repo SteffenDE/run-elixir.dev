@@ -4,7 +4,7 @@
 // deletes its stores for the apex. Both are the same site, so neither's
 // storage is partitioned in the other's frame. A frame answers only the
 // origins it lets in, each call on a port of its own. A channel is a port
-// the frame keeps talking on (a status to follow, a connection).
+// the frame keeps talking on (tailscale.html: its status, a connection).
 type Handler = (caller: string, ...args: never[]) => unknown;
 type ChannelHandler = (caller: string, port: MessagePort, ...args: never[]) => void;
 
