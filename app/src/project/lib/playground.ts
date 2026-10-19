@@ -14,7 +14,7 @@ import { pgcrypto } from '@electric-sql/pglite/contrib/pgcrypto';
 import { unaccent } from '@electric-sql/pglite/contrib/unaccent';
 import { uuid_ossp } from '@electric-sql/pglite/contrib/uuid_ossp';
 import { Files, type SearchQuery, type SearchResult } from '@/runtime/host/files';
-import { Node, type Connection, type NifBuild } from '@/runtime/host/node';
+import { Node, type Connection, type Datagram, type NifBuild } from '@/runtime/host/node';
 import { REPORT, lineDiscipline } from '@/runtime/terminal';
 import { BUILD, RUNTIME } from '@/shared/lib/build';
 import { Bridge } from '@/runtime/bridge';
@@ -324,6 +324,15 @@ function updatePeers(): void {
     );
 }
 
+// A datagram a node sent to a UDP port of its own address's that another
+// node of the project has: there, from 127.0.0.1 as between processes on
+// one machine.
+function routeUdpPeer({ from, port, bytes }: Datagram, sender: Node): boolean {
+  const target = [...nodes].find((node) => node !== sender && node.udpPorts.has(port));
+  target?.datagram(port, '127.0.0.1', from, bytes);
+  return !!target;
+}
+
 // A connection a node opened to another node's port: joined to one the
 // page opens there.
 function routePeer(connection: Connection, port: number): boolean {
@@ -349,6 +358,7 @@ function routePeer(connection: Connection, port: number): boolean {
 function nodeServices() {
   return {
     peer: routePeer,
+    udpPeer: routeUdpPeer,
     serve: { 5432: serveDatabase, [HEX_PORT]: hex, [EPMD_PORT]: serveNames },
     // make waiting for the backend to build a NIF library (NifBuildDialog).
     onnif: (build: NifBuild) => useStore.getState().setNifBuild(build),
