@@ -1,7 +1,7 @@
 ---
 kind: design
 status: live
-last_updated: 2026-10-16
+last_updated: 2026-10-19
 ---
 
 # Projects
@@ -52,6 +52,7 @@ has everything else (`src/shared/lib/site.ts`):
 | `DOMAIN/iex` | A temporary IEx, on an origin of its own, `iex.DOMAIN` (it keeps nothing; no project's code runs on the apex, which keeps Tailscale's keys: [tailscale.md](tailscale.md)). |
 | `DOMAIN/ID/` | An older link: goes to `p-ID.DOMAIN/`. |
 | `p-ID.DOMAIN/` | The project: its IDE and nodes. |
+| `iex.DOMAIN/` | The temporary IEx (`DOMAIN/iex` goes there): its IDE and nodes, kept nowhere. |
 | `v-ID-PORT.DOMAIN/` | The project's preview of its app's PORT, in the IDE ([runtime.md](runtime.md)); opened by itself, not found. |
 | Any other `NAME.DOMAIN/` | Reserved (`www`, `phoenix`, …): not found, with a button to `DOMAIN/`. |
 
