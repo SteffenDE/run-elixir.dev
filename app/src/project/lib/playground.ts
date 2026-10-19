@@ -23,6 +23,7 @@ import { EPMD_PORT, EpmdRegistry, serveEpmd } from '@/runtime/epmd';
 import { previewOrigin, previewOrigins } from '@/shared/lib/site';
 import { previewRelay } from './previewOrigins';
 import { httpsByFetch } from '@/runtime/https';
+import { dnsTcp, dnsUdp, failure, NXDOMAIN } from '@/runtime/dns';
 import { built, tailwind } from '@/project/lib/programs/tailwind';
 import { bundled, esbuild } from '@/project/lib/programs/esbuild';
 import { filesChanged } from '@/project/lib/programs/watch';
@@ -355,11 +356,21 @@ function routePeer(connection: Connection, port: number): boolean {
   return true;
 }
 
+// Every name but the hosts file's, unknown (NXDOMAIN), at once.
+const noNames = async (query: Uint8Array) => failure(query, NXDOMAIN);
+
 function nodeServices() {
   return {
     peer: routePeer,
     udpPeer: routeUdpPeer,
-    serve: { 5432: serveDatabase, [HEX_PORT]: hex, [EPMD_PORT]: serveNames },
+    serve: {
+      5432: serveDatabase,
+      [HEX_PORT]: hex,
+      [EPMD_PORT]: serveNames,
+      // The node's DNS (127.0.0.53, setup.ts), over TCP and UDP.
+      53: dnsTcp(noNames),
+    },
+    udpServe: { 53: dnsUdp(noNames) },
     // make waiting for the backend to build a NIF library (NifBuildDialog).
     onnif: (build: NifBuild) => useStore.getState().setNifBuild(build),
     // The node's HTTPS (ssl to a host name), by the page's fetch().
