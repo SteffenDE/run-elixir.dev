@@ -11,6 +11,7 @@
 // fallback, site.ts) a project's code runs on the origin that would keep
 // the node's keys.
 import { create } from 'zustand';
+import { permissionsOf, useLive } from '@/live/lib/store';
 import { failure, NXDOMAIN, questionName } from '@/runtime/dns';
 import type { Connection, Outbound, Reply as UdpReply, UdpRoute } from '@/runtime/host/node';
 import type { Tunnel } from '@/runtime/https';
@@ -215,13 +216,30 @@ export function decide(allowed: boolean): void {
   void call(FRAME(), 'consent', allowed).catch(() => {});
 }
 
+// The host of this page's live session chose no tailnet while a guest who
+// may type into its terminals or edit its files (who runs code here) is
+// in, and one is.
+export function offForGuests(): boolean {
+  const { role, people, tailnetOff } = useLive.getState();
+  if (role !== 'host' || !tailnetOff) return false;
+  return people.some((person) => {
+    if (person.host || person.waiting) return false;
+    const may = permissionsOf(person.id);
+    return may.terminal || may.edit;
+  });
+}
+
 // Whether the node would take the tailnet to `host` (a name or an
-// address): this page runs a project, and the device runs and has an
-// exit node or `host` is the tailnet's.
+// address): this page runs a project, the device runs and has an exit
+// node or `host` is the tailnet's, and it is not off for a live session's
+// guests.
 function routable(host: string): boolean {
   const { status } = useTailscale.getState();
   return (
-    runsProject() && status?.state === 'Running' && (!!status.exitNode || inTailnet(host, status))
+    runsProject() &&
+    status?.state === 'Running' &&
+    (!!status.exitNode || inTailnet(host, status)) &&
+    !offForGuests()
   );
 }
 
@@ -373,7 +391,7 @@ export function tailnetUdp(): UdpRoute {
 export async function tailnetResolve(query: Uint8Array): Promise<Uint8Array> {
   const { status } = useTailscale.getState();
   const name = questionName(query);
-  if (runsProject() && status?.state === 'Running') {
+  if (runsProject() && status?.state === 'Running' && !offForGuests()) {
     if (await mayUse(name ?? 'a name')) return call<Uint8Array>(FRAME(), 'dns', query);
   } else if (name) tailscaleBlocked(name);
   return failure(query, NXDOMAIN);
