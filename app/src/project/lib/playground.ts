@@ -288,6 +288,7 @@ function updateListening(): void {
   const ports = new Set<number>();
   for (const session of sessions.values()) for (const port of session.node.serving) ports.add(port);
   const sorted = [...ports].sort((a, b) => a - b);
+  if (sorted.join() !== useStore.getState().serving.join()) useStore.getState().setServing(sorted);
   const port = !ports.size
     ? null
     : (chosenPort ?? (ports.has(PREVIEW_PORT) ? PREVIEW_PORT : sorted[0]));
