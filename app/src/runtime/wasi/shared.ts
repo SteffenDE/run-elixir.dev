@@ -19,39 +19,52 @@ export interface Shared {
 }
 
 // A process's lock (runtime/nodejs), which its worker threads share, one
-// call at a time: its word (0 when free, else its holder's token), the last
-// token given, and for each thread its parent's token, whether it is being
-// stopped, and whether it is taking or holds the lock (its entry). The
-// process's own thread is 1. A thread being stopped (or under one) takes the
-// lock no more: it waits for good, for its parent to stop it once none
-// under it is in its entry (threads.ts), so that none is stopped holding
-// it. A thread is in its entry before it looks at its stop word, and its
-// parent sets that word before it looks at the entries: either the thread
-// sees its stop, or its parent sees it in its entry and waits it out.
+// call at a time: its word (0 when free, else its holder's token), and for
+// each thread its parent's token (0 while the token is free), whether it is
+// being stopped, and whether it is taking or holds the lock (its entry).
+// The process's own thread is 1. A thread being stopped (or under one)
+// takes the lock no more: it waits for good, for its parent to stop it once
+// none under it is in its entry (threads.ts), so that none is stopped
+// holding it. A thread is in its entry before it looks at its stop word,
+// and its parent sets that word before it looks at the entries: either the
+// thread sees its stop, or its parent sees it in its entry and waits it
+// out. Once stopped, its token and those under it are given again.
 const THREADS = 1024;
-const STOP = 2 + THREADS;
-const ENTRY = 2 + 2 * THREADS;
-export const processLock = () => new SharedArrayBuffer(4 * (2 + 3 * THREADS));
+const PARENT = 1;
+const STOP = 1 + THREADS;
+const ENTRY = 1 + 2 * THREADS;
+export const processLock = () => new SharedArrayBuffer(4 * (1 + 3 * THREADS));
 
-// A new thread's token, under `parent`'s.
+// A new thread's token, under `parent`'s: the first free one.
 export function lockThread(lock: SharedArrayBuffer, parent: number): number {
   const words = new Int32Array(lock);
-  const token = Atomics.add(words, 1, 1) + 2;
-  if (token < THREADS) Atomics.store(words, 2 + token, parent);
-  return token;
+  for (let token = 2; token < THREADS; token++)
+    if (Atomics.compareExchange(words, PARENT + token, 0, parent) === 0) return token;
+  throw new Error(`a process has at most ${THREADS - 2} worker threads`);
 }
 
-// Whether `token` is `under`, or a thread under it (one beyond the table's
-// is under the process alone).
+// Whether `token` is `under`, or a thread under it.
 function lockUnder(words: Int32Array, token: number, under: number): boolean {
-  for (let at = token; at > 1; at = at < THREADS ? Atomics.load(words, 2 + at) : 1)
-    if (at === under) return true;
+  for (let at = token; at > 1; at = Atomics.load(words, PARENT + at)) if (at === under) return true;
   return under === 1;
 }
 
 // Thread `token` and those under it are being stopped.
 export function lockStop(lock: SharedArrayBuffer, token: number): void {
-  if (token < THREADS) Atomics.store(new Int32Array(lock), STOP + token, 1);
+  Atomics.store(new Int32Array(lock), STOP + token, 1);
+}
+
+// Thread `token` and those under it are stopped: their tokens are free.
+export function lockFree(lock: SharedArrayBuffer, token: number): void {
+  const words = new Int32Array(lock);
+  const under: number[] = [];
+  for (let at = 2; at < THREADS; at++)
+    if (Atomics.load(words, PARENT + at) && lockUnder(words, at, token)) under.push(at);
+  for (const at of under) {
+    Atomics.store(words, STOP + at, 0);
+    Atomics.store(words, ENTRY + at, 0);
+    Atomics.store(words, PARENT + at, 0);
+  }
 }
 
 // Whether thread `token`, or one under it, holds the lock or is taking it.
@@ -75,11 +88,11 @@ export function sharedClient(
   const words = new Int32Array(lock);
   // The stop word of this thread, or of one it is under, that is set; -1.
   const stopped = () => {
-    for (let at = token; at > 1 && at < THREADS; at = Atomics.load(words, 2 + at))
+    for (let at = token; at > 1; at = Atomics.load(words, PARENT + at))
       if (Atomics.load(words, STOP + at)) return STOP + at;
     return -1;
   };
-  const entry = (on: number) => token < THREADS && Atomics.store(words, ENTRY + token, on);
+  const entry = (on: number) => Atomics.store(words, ENTRY + token, on);
   return (request, bytes) => {
     entry(1);
     for (let holder; ;) {

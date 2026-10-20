@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from 'vitest';
 import {
   lockBusyUnder,
+  lockFree,
   lockStop,
   lockThread,
   processLock,
@@ -107,5 +108,41 @@ describe("a process's lock", () => {
     expect(() => call({ op: 'status' })).toThrow('waits for good');
     expect(seen).toEqual([a]);
     expect(lockBusyUnder(lock, a)).toBe(false);
+  });
+
+  test("gives a stopped thread's token, and those under it, to new ones", () => {
+    const lock = processLock();
+    for (let i = 0; i < 2000; i++) {
+      const a = lockThread(lock, 1);
+      lockThread(lock, a);
+      lockStop(lock, a);
+      lockFree(lock, a);
+    }
+    // A new thread is not stopped, and its stop still stops those under it.
+    const seen: number[] = [];
+    const { doorbell, shared } = channel(lock, seen);
+    const a = lockThread(lock, 1);
+    expect(sharedClient(doorbell, shared, lock, a)({ op: 'status' }).answer).toEqual({ ok: true });
+    const call = sharedClient(doorbell, shared, lock, lockThread(lock, a));
+    lockStop(lock, a);
+    waitsForGood(lock);
+    expect(() => call({ op: 'status' })).toThrow('waits for good');
+    expect(seen).toEqual([a]);
+  });
+
+  test('leaves the tokens of threads not under a stopped one', () => {
+    const lock = processLock();
+    const a = lockThread(lock, 1);
+    const b = lockThread(lock, 1);
+    lockFree(lock, a);
+    expect(lockThread(lock, 1)).toBe(a);
+    expect(lockThread(lock, 1)).not.toBe(b);
+  });
+
+  test('is too small for more threads than its table at once', () => {
+    const lock = processLock();
+    expect(() => {
+      for (;;) lockThread(lock, 1);
+    }).toThrow('at most');
   });
 });

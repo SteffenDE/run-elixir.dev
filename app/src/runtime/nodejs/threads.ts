@@ -5,7 +5,7 @@
 // SharedArrayBuffers, WebAssembly memories and modules pass as they are
 // (napi-rs's threads share a memory this way).
 import { EventEmitter } from 'events';
-import { lockBusyUnder, lockStop, lockThread } from '../wasi/shared';
+import { lockBusyUnder, lockFree, lockStop, lockThread } from '../wasi/shared';
 
 // What a thread starts with, beside the process's own start fields.
 export interface ThreadStart {
@@ -242,12 +242,17 @@ export function createThreads(host: ThreadHost) {
     }
 
     // Its 'exit' now; the nested worker stopped once nothing under it
-    // holds the process's lock, which none of them takes again meanwhile.
+    // holds the process's lock, which none of them takes again meanwhile,
+    // and their tokens free once it is surely gone (a worker stops a
+    // moment after its terminate(), and until then its stop word holds it).
     private finish(code: number) {
       if (this.exited) return;
       this.exited = true;
       lockStop(lock, this.token);
-      void stopped(lock, this.token).then(() => this.thread.terminate());
+      void stopped(lock, this.token).then(() => {
+        this.thread.terminate();
+        setTimeout(() => lockFree(lock, this.token), 1000);
+      });
       this.release?.();
       this.release = null;
       this.emit('exit', code);
