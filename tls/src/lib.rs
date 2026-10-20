@@ -243,8 +243,11 @@ pub unsafe extern "C" fn tls_feed(handle: i32, ptr: *const u8, len: usize) -> i3
     let mut input = bytes(ptr, len);
     with(handle, |c| {
         while !input.is_empty() {
-            if let Err(error) = c.tls.read_tls(&mut input) {
-                return failed(error);
+            match c.tls.read_tls(&mut input) {
+                // After close_notify: what follows is not read.
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(error) => return failed(error),
             }
             if let Err(error) = c.tls.process_new_packets() {
                 return failed(error);
