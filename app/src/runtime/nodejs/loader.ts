@@ -27,6 +27,8 @@ const REQUIRE = ['node', 'require', 'module-sync', 'default'];
 const IMPORT = ['node', 'import', 'module-sync', 'default'];
 const EXTENSIONS = ['.js', '.json', '.cjs', '.mjs', '.ts', '.mts', '.cts'];
 const TYPESCRIPT = new Set(['.ts', '.mts', '.cts', '.tsx']);
+// An ES module's require, its own, while sucrase compiles it.
+const OWN_REQUIRE = '__ownRequire__';
 
 export class Module {
   id: string;
@@ -329,9 +331,16 @@ export function createLoader(options: {
     const transforms: ('typescript' | 'imports')[] = [];
     if (TYPESCRIPT.has(ext)) transforms.push('typescript');
     if (esm) transforms.push('imports');
-    let code = source;
+    // An ES module's own require (createRequire's) under another name while
+    // sucrase turns its imports into require calls, and as itself after
+    // (TypeScript's import x = require(…) is sucrase's to turn).
+    let code = esm
+      ? rewriteCode(source, (text) =>
+          text.replace(/(?<![\w$]|import\s+[\w$]+\s*=\s*)require(?![\w$])/g, OWN_REQUIRE),
+        )
+      : source;
     if (transforms.length) {
-      code = transform(source, {
+      code = transform(code, {
         transforms,
         filePath: file,
         disableESTransforms: true,
@@ -351,7 +360,8 @@ export function createLoader(options: {
       if (esm)
         out = out
           .replace(/\bimport\s*\.\s*meta\b/g, '__importMeta')
-          .replace(/(^|[^\w$.])require(\s*\()/g, '$1__nodeRequire$2');
+          .replace(/(^|[^\w$.])require(\s*\()/g, '$1__nodeRequire$2')
+          .replaceAll(OWN_REQUIRE, 'require');
       return out;
     });
     module.esm = esm;
