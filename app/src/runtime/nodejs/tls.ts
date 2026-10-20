@@ -408,6 +408,20 @@ function nameMatches(host: string[], name: string) {
   );
 }
 
+// What a caller's checkServerIdentity says of a handshake done, once rustls
+// has authorized the certificate: its error, or undefined.
+export function identityRefusal(
+  engine: { refused: string | null; chain: Uint8Array[] },
+  host: string,
+  options: TlsOptions,
+): Error | undefined {
+  if (engine.refused !== null || !options.checkServerIdentity) return undefined;
+  return options.checkServerIdentity(
+    options.servername || host,
+    certificate(engine.chain, 0, true),
+  );
+}
+
 // Node's tls.checkServerIdentity: undefined when the certificate names the
 // host (its altnames, else its CN), else why not.
 export function checkServerIdentity(hostname: string, cert: PeerCertificate) {

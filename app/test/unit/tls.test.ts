@@ -1,6 +1,11 @@
 import { Duplex } from 'node:stream';
 import { describe, expect, test } from 'vitest';
-import { certificate, checkServerIdentity, createTls } from '../../src/runtime/nodejs/tls';
+import {
+  certificate,
+  checkServerIdentity,
+  createTls,
+  identityRefusal,
+} from '../../src/runtime/nodejs/tls';
 
 // A connection still connecting, whose writes are dropped.
 function connecting() {
@@ -70,6 +75,28 @@ describe('checkServerIdentity', () => {
     expect(checkServerIdentity('other.com', { subject: { CN: 'example.com' } })).toMatchObject({
       reason: "Host: other.com. is not cert's CN: example.com",
     });
+  });
+});
+
+describe("a caller's checkServerIdentity", () => {
+  const pinned = (host: string, cert: { subject?: { CN?: unknown } }) =>
+    cert.subject?.CN === 'pinned.example' ? undefined : new Error(`not pinned: ${host}`);
+
+  test('refuses a certificate rustls authorized, by the servername', () => {
+    const refusal = identityRefusal({ refused: null, chain: [DER] }, '10.0.0.1', {
+      servername: 'example.com',
+      checkServerIdentity: pinned,
+    });
+    expect(refusal?.message).toBe('not pinned: example.com');
+  });
+
+  test('says nothing of one rustls refused, or without a check', () => {
+    expect(
+      identityRefusal({ refused: 'expired', chain: [DER] }, 'example.com', {
+        checkServerIdentity: pinned,
+      }),
+    ).toBeUndefined();
+    expect(identityRefusal({ refused: null, chain: [DER] }, 'example.com', {})).toBeUndefined();
   });
 });
 

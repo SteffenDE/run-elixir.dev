@@ -21,7 +21,7 @@
 import { Buffer } from './buffer';
 import { createDgram, type DgramMessage } from './dgram';
 import { createDns } from './dns';
-import { Engine, closeAfterEnd, type TlsOptions } from './tls';
+import { Engine, closeAfterEnd, identityRefusal, type TlsOptions } from './tls';
 import { EventEmitter } from 'events';
 import * as streams from 'readable-stream';
 
@@ -333,6 +333,10 @@ export function createNet(post: (message: unknown) => void, hold: Hold, runtime 
       this.transmit();
       if (this.handshaking && !this.engine!.handshaking) {
         this.handshaking = false;
+        // The caller's checkServerIdentity, fatal unless it said not to reject.
+        const refusal = identityRefusal(this.engine!, this.host, this.tlsOptions);
+        if (refusal && this.tlsOptions.rejectUnauthorized !== false)
+          return void this.destroy(refusal);
         this.emit('connect');
         this.emit('ready');
       }

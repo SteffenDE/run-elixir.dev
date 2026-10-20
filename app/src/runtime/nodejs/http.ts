@@ -445,6 +445,7 @@ interface RequestOptions {
   cert?: TlsOptions['cert'];
   key?: TlsOptions['key'];
   rejectUnauthorized?: boolean;
+  checkServerIdentity?: TlsOptions['checkServerIdentity'];
   agent?: { options?: TlsOptions } | false;
 }
 
@@ -458,6 +459,7 @@ const tlsOf = (options: RequestOptions): TlsOptions => {
     cert: pick('cert'),
     key: pick('key'),
     rejectUnauthorized: pick('rejectUnauthorized'),
+    checkServerIdentity: pick('checkServerIdentity'),
   };
 };
 
