@@ -286,14 +286,17 @@ const httpsGateway: Https = (connection, target) =>
     onblocked: tailnetWays().blocked,
   }))(connection, target);
 
-// What answers on the project's ports for every node and process.
-const services = (): Record<number, (connection: Served) => void> => ({
-  5432: apex('postgres'),
-  [HEX_PORT]: apex('hex'),
-  [EPMD_PORT]: serveNames,
-  // The node's DNS (127.0.0.53, setup.ts), over TCP and UDP.
-  53: dnsTcp(tailnetWays().resolve),
-});
+// What answers on the project's ports for every node and process, made
+// once (each keeps what a connection needs with the connection).
+let answering: Record<number, (connection: Served) => void> | null = null;
+const services = () =>
+  (answering ??= {
+    5432: apex('postgres'),
+    [HEX_PORT]: apex('hex'),
+    [EPMD_PORT]: serveNames,
+    // The node's DNS (127.0.0.53, setup.ts), over TCP and UDP.
+    53: dnsTcp(tailnetWays().resolve),
+  });
 
 function updatePeers(): void {
   for (const node of nodes)
