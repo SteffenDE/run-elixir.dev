@@ -167,7 +167,7 @@ describe('assert', () => {
       expect(() => a.deepEqual(x, y)).toThrow(a.AssertionError);
   });
 
-  test.skip('has notDeepEqual', () => {
+  test('has notDeepEqual', () => {
     const a = assert();
     a.notDeepEqual({ a: 1 }, { a: 2 });
     expect(() => a.notDeepEqual({ a: 1 }, { a: '1' })).toThrow(

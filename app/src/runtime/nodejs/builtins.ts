@@ -1030,6 +1030,16 @@ function createAssert() {
           'deepEqual',
         );
     },
+    notDeepEqual: (a: unknown, b: unknown, message?: unknown) => {
+      if (looseEqual(a, b))
+        fail(
+          message,
+          `Expected values not to be loosely deep-equal:\n\n${inspect(a)}\n\nshould not loosely deep-equal\n\n${inspect(b)}`,
+          a,
+          b,
+          'notDeepEqual',
+        );
+    },
     deepStrictEqual: (a: unknown, b: unknown, message?: unknown) => {
       if (!isDeepStrictEqual(a, b))
         fail(
