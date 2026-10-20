@@ -12,6 +12,67 @@ function normalizeParts(path: string, absolute: boolean): string {
   return out.join('/');
 }
 
+// A glob's {a,b} alternatives, each spelled out.
+function braces(pattern: string): string[] {
+  const open = pattern.indexOf('{');
+  if (open === -1) return [pattern];
+  const options: string[] = [];
+  let depth = 0;
+  let from = open + 1;
+  for (let i = open; i < pattern.length; i++) {
+    if (pattern[i] === '{') depth++;
+    else if (pattern[i] === '}' && --depth === 0) {
+      options.push(pattern.slice(from, i));
+      if (options.length === 1)
+        return braces(pattern.slice(i + 1)).map((rest) => `${pattern.slice(0, i + 1)}${rest}`);
+      const rest = braces(pattern.slice(i + 1));
+      return options.flatMap((option) =>
+        braces(pattern.slice(0, open) + option).flatMap((head) => rest.map((r) => head + r)),
+      );
+    } else if (pattern[i] === ',' && depth === 1) {
+      options.push(pattern.slice(from, i));
+      from = i + 1;
+    }
+  }
+  return [pattern];
+}
+
+// A segment's name, without a leading dot.
+const SEGMENT = '(?!\\.)[^/]+';
+
+// A glob (no braces) as a regular expression's source.
+function globSource(glob: string): string {
+  const parts = glob.split('/').map((part) => {
+    if (part === '**') return null;
+    let out = part.startsWith('.') ? '' : '(?!\\.)';
+    for (let i = 0; i < part.length; i++) {
+      const c = part[i];
+      const close = c === '[' ? part.indexOf(']', i + 2) : -1;
+      if (c === '*') out += '[^/]*';
+      else if (c === '?') out += '[^/]';
+      else if (close !== -1) {
+        let inside = part.slice(i + 1, close).replace(/\\/g, '\\\\');
+        if (inside[0] === '!' || inside[0] === '^') inside = `^/${inside.slice(1)}`;
+        out += `[${inside}]`;
+        i = close;
+      } else out += c.replace(/[.+^${}()|[\]\\]/, '\\$&');
+    }
+    return out;
+  });
+  let source = '';
+  parts.forEach((part, i) => {
+    const first = i === 0;
+    const last = i === parts.length - 1;
+    // ** is any segments: none, or names each.
+    if (part === null)
+      source += last
+        ? `${first ? '' : '/'}(?:${SEGMENT}(?:/${SEGMENT})*)?`
+        : `${first ? '' : '/'}(?:${SEGMENT}/)*`;
+    else source += (first || parts[i - 1] === null ? '' : '/') + part;
+  });
+  return source;
+}
+
 export function createPath(cwd: () => string) {
   const path = {
     sep: '/',
@@ -86,15 +147,11 @@ export function createPath(cwd: () => string) {
       return dir === parts.root ? `${dir}${base}` : `${dir}/${base}`;
     },
     toNamespacedPath: (p: string): string => p,
+    // As Node's (minimatch's): {a,b}, [classes], ** for any segments, and
+    // no wildcard matching a name's leading dot.
     matchesGlob(p: string, pattern: string): boolean {
-      const source = pattern
-        .replace(/[.+^${}()|[\]\\]/g, '\\$&')
-        .replace(/\*\*\/?/g, '\u0000')
-        .replace(/\*/g, '[^/]*')
-        .replace(/\?/g, '[^/]')
-        // oxlint-disable-next-line no-control-regex -- the placeholder for **/ above.
-        .replace(/\u0000/g, '(?:.*/)?');
-      return new RegExp(`^${source}$`).test(p);
+      const source = braces(pattern).map(globSource).join('|');
+      return new RegExp(`^(?:${source})/?$`).test(p);
     },
     posix: null as unknown,
     win32: null as unknown,
