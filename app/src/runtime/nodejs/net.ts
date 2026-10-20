@@ -562,7 +562,10 @@ export function createNet(post: (message: unknown) => void, hold: Hold, runtime 
       else if (message.op === 'end') socket.push(null);
       else {
         sockets.delete(message.id);
-        // What came before it is read first (tls.ts closeAfterEnd).
+        // What came before it is read first (tls.ts closeAfterEnd); the
+        // connection holds the loop no more, as a closed handle would not.
+        socket.release?.();
+        socket.release = null;
         closeAfterEnd(socket);
       }
     }

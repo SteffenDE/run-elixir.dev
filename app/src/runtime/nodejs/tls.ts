@@ -260,15 +260,15 @@ export class Engine {
 
 type Socket = ReturnType<Net['module']['connect']>;
 
-// A stream whose other side closed: its end once what it holds is read,
-// then its destroy.
+// A stream whose other side closed: its end once what it holds is read
+// (a paused one's when it is resumed, as Node's), then its destroy.
 export function closeAfterEnd(stream: InstanceType<typeof Duplex>): void {
   if (stream.destroyed) return;
   if (stream.readableEnded) return void stream.destroy();
   stream.once('end', () => stream.destroy());
   stream.push(null);
-  // Nobody reading: the end will not come, so not wait for it.
-  if (!stream.readableFlowing && !stream.listenerCount('readable')) stream.destroy();
+  // As Node's sockets at their end: with nothing buffered, 'end' now.
+  stream.read(0);
 }
 type Duplex = InstanceType<typeof Duplex>;
 
