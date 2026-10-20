@@ -49,8 +49,9 @@ export class Channel {
   // Whether Ctrl+C interrupts (a tty's ISIG): off while a page program
   // set raw input itself (Node's setRawMode), which reads it as a key.
   declare signals: boolean;
-  // The page program the terminal's input goes to now (runOnPage), or
-  // null: Ctrl+D (end of input) is the shell's to ignore.
+  // The page program the terminal's input goes to now (runOnPage), 0 for
+  // a tool reading it, or null: Ctrl+D (end of input) is the shell's to
+  // ignore.
   declare reading: number | null;
   // Whether the node's own input and output are a terminal (a shell's) or
   // not (sh -c from a program that pipes, child_process).
@@ -95,7 +96,7 @@ export class Channel {
       const net = this.network;
       if (kind === FRAME.INPUT) {
         // Ctrl+D on an empty line (the line discipline's end of input) is
-        // a page program's to read as the end, a key when
+        // a page program's (or a tool's) to read as the end, a key when
         // raw; nothing else reads it.
         if (id === INPUT.PIPE) this.input.push(payload);
         else if (id === INPUT.PIPE_END) this.input.push(END);
@@ -171,6 +172,20 @@ export class Channel {
       bytes.set(part, at);
       at += part.length;
     }
+    return bytes;
+  }
+  // Up to `max` bytes of the input as far as its end, which it takes (then
+  // none), or null while nothing has come.
+  takeInput(max: number): Uint8Array | null {
+    const end = this.input.indexOf(END);
+    if (end === 0) {
+      this.input.shift();
+      return new Uint8Array(0);
+    }
+    if (!this.input.length) return null;
+    const after = end > 0 ? this.input.splice(end) : [];
+    const bytes = this.take(max);
+    this.input.push(...after);
     return bytes;
   }
   // The node set the terminal to raw input (IEx's line editing) or back:

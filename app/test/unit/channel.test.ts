@@ -37,6 +37,20 @@ describe("a process's input to a node", () => {
     expect([...c.take(Infinity)]).toEqual([0xe2, 0x82, 0xac, 0xff, 4]);
   });
 
+  test('is read as far as its end, which then reads as none', () => {
+    const { channel: c, frame } = channel();
+    expect(c.takeInput(10)).toBeNull();
+    frame(FRAME.INPUT, INPUT.PIPE, [1, 2, 3]);
+    frame(FRAME.INPUT, INPUT.PIPE_END);
+    frame(FRAME.INPUT, INPUT.PIPE, [5]);
+    c.pump();
+    expect([...c.takeInput(2)!]).toEqual([1, 2]);
+    expect([...c.takeInput(10)!]).toEqual([3]);
+    expect([...c.takeInput(10)!]).toEqual([]);
+    expect([...c.takeInput(10)!]).toEqual([5]);
+    expect(c.takeInput(10)).toBeNull();
+  });
+
   test("from the terminal ends at Ctrl+D for what reads it, else a key's", () => {
     const { channel: c, frame } = channel();
     frame(FRAME.INPUT, INPUT.TERMINAL, [4]);

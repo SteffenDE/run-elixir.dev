@@ -40,6 +40,9 @@ export interface CoreutilsOptions {
   terminal?: () => number[] | null;
   // Where its errors go, if not with its output.
   stderr?: (bytes: Uint8Array) => void;
+  // Its input when no pipe's is (the node's): up to `max` bytes, as they
+  // come; none at its end.
+  read?: (max: number) => Uint8Array;
 }
 
 const sleep = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -55,15 +58,21 @@ export function coreutils(options: CoreutilsOptions, name: string): Program | un
       return process.exit(127);
     }
     const size = options.terminal?.() ?? null;
-    // What the node sent the program before it ran, then its end.
+    // What the node sent the program before it ran (a pipe's), then its
+    // end; else the node's input (`read`).
     const input = process.input.splice(0);
+    let ended = !options.read;
     const wasi = new WASI({
       args: [name, ...args],
       env: { ...env, PWD: cwd, ...(size ? { COLUMNS: String(size[0]) } : {}) },
       root,
       stdin: (max) => {
         const chunk = input[0];
-        if (!chunk) return new Uint8Array(0);
+        if (!chunk) {
+          const bytes = ended ? new Uint8Array(0) : options.read!(max);
+          ended ||= !bytes.length;
+          return bytes;
+        }
         if (chunk.length <= max) return input.shift()!;
         input[0] = chunk.subarray(max);
         return chunk.subarray(0, max);

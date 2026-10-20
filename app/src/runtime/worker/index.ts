@@ -444,6 +444,24 @@ onmessage = async ({
       }
     };
 
+    // The node's input for a tool that reads it (no pipe's): the
+    // terminal's typing (Ctrl+D its end) or what its process writes it, as
+    // it comes; none after its end, or once Ctrl+C or a stop came.
+    const readInput = (max: number): Uint8Array => {
+      channel.reading = 0;
+      try {
+        for (;;) {
+          channel.pump();
+          if (channel.interrupted || channel.terminated) return new Uint8Array(0);
+          const bytes = channel.takeInput(max);
+          if (bytes) return bytes;
+          channel.sleep(1000);
+        }
+      } finally {
+        channel.reading = null;
+      }
+    };
+
     say('status', 'running');
     const sh = named?.[0] === 'sh';
     if (!shell && !sh) {
@@ -493,6 +511,7 @@ onmessage = async ({
             ...tools,
             terminal: io.stdout ? undefined : () => channel.size,
             stderr: io.stderr ?? undefined,
+            read: io.input ? undefined : readInput,
           },
           name,
         )!;
