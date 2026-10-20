@@ -140,7 +140,8 @@ did not find (127, and sh's message for the program itself, nothing else)
 is spawn's `ENOENT`; another 127 keeps its status and output
 (`spawnSync` with `inherit` cannot tell). `kill()` stops the child's node
 (which a closed port alone leaves running, as a node's port's program
-does), its status a SIGTERM's.
+does), its status a SIGTERM's (143), its `signalCode` the signal
+`kill()` was given.
 
 - A page program has one output: a child's stderr comes on its stdout.
 - What the program writes to `child.stdin` is the child's input, and
