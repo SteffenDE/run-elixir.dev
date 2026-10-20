@@ -348,14 +348,7 @@ export function createBuiltins(deps: {
     }),
     process: () => process,
     punycode: () => ({ toASCII: (s: string) => s, toUnicode: (s: string) => s }),
-    querystring: () => ({
-      parse: (text: string) => Object.fromEntries(new URLSearchParams(text)),
-      decode: (text: string) => Object.fromEntries(new URLSearchParams(text)),
-      stringify: (object: Record<string, string>) => new URLSearchParams(object).toString(),
-      encode: (object: Record<string, string>) => new URLSearchParams(object).toString(),
-      escape: encodeURIComponent,
-      unescape: decodeURIComponent,
-    }),
+    querystring: () => querystring,
     readline: () => createReadline().readline,
     'readline/promises': () => createReadline().promises,
     // Stream, with readable-stream's classes on it as Node's has them (and
@@ -542,6 +535,91 @@ function streamPromises() {
       ),
   };
 }
+
+// querystring as Node has it: a repeated key's values an array, and what
+// decodeURIComponent cannot decode taken as bytes (%XX), the rest as is.
+const querystring = (() => {
+  const unescapeBuffer = (text: string, decodeSpaces = false) => {
+    const bytes = Buffer.from(decodeSpaces ? text.replace(/\+/g, ' ') : text);
+    const out: number[] = [];
+    for (let i = 0; i < bytes.length; i++) {
+      const hex = bytes[i] === 0x25 ? String.fromCharCode(bytes[i + 1], bytes[i + 2]) : '';
+      if (/^[0-9a-fA-F]{2}$/.test(hex)) {
+        out.push(parseInt(hex, 16));
+        i += 2;
+      } else out.push(bytes[i]);
+    }
+    return Buffer.from(out);
+  };
+  const unescape = (text: string, decodeSpaces = false) => {
+    try {
+      return decodeURIComponent(text);
+    } catch {
+      return new TextDecoder().decode(unescapeBuffer(text, decodeSpaces));
+    }
+  };
+  const escape = (text: unknown) => encodeURIComponent(String(text));
+  // A value as stringify writes it: primitives only, other values empty.
+  const primitive = (value: unknown) =>
+    typeof value === 'string'
+      ? value
+      : (typeof value === 'number' && Number.isFinite(value)) ||
+          typeof value === 'bigint' ||
+          typeof value === 'boolean'
+        ? String(value)
+        : '';
+  const stringify = (
+    object: unknown,
+    sep?: string | null,
+    eq?: string | null,
+    options?: { encodeURIComponent?: (text: string) => string },
+  ) => {
+    if (object === null || typeof object !== 'object') return '';
+    const encode = options?.encodeURIComponent ?? escape;
+    const fields: string[] = [];
+    for (const [key, value] of Object.entries(object)) {
+      const prefix = encode(primitive(key)) + (eq || '=');
+      for (const item of Array.isArray(value) ? value : [value])
+        fields.push(prefix + encode(primitive(item)));
+    }
+    return fields.join(sep || '&');
+  };
+  const parse = (
+    text: unknown,
+    sep?: string | null,
+    eq?: string | null,
+    options?: { maxKeys?: number; decodeURIComponent?: (text: string) => string },
+  ) => {
+    const out: Record<string, string | string[]> = Object.create(null);
+    if (typeof text !== 'string' || !text) return out;
+    const decoder = options?.decodeURIComponent ?? unescape;
+    const decode = (piece: string) => {
+      if (!/[%+]/.test(piece)) return piece;
+      const spaced = piece.replace(/\+/g, '%20');
+      try {
+        return decoder(spaced);
+      } catch {
+        return unescape(spaced, true);
+      }
+    };
+    const maxKeys = typeof options?.maxKeys === 'number' ? options.maxKeys : 1000;
+    const equals = eq || '=';
+    let pairs = text.split(sep || '&');
+    if (maxKeys > 0) pairs = pairs.slice(0, maxKeys);
+    for (const pair of pairs) {
+      if (!pair) continue;
+      const at = pair.indexOf(equals);
+      const key = decode(at < 0 ? pair : pair.slice(0, at));
+      const value = decode(at < 0 ? '' : pair.slice(at + equals.length));
+      const previous = out[key];
+      if (previous === undefined) out[key] = value;
+      else if (Array.isArray(previous)) previous.push(value);
+      else out[key] = [previous, value];
+    }
+    return out;
+  };
+  return { unescapeBuffer, unescape, escape, stringify, encode: stringify, parse, decode: parse };
+})();
 
 const osConstants = {
   signals: {
