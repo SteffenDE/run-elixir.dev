@@ -463,8 +463,10 @@ export function createTls(net: Net, runtime: string, env: Record<string, string>
     declare checkIdentity: (() => Error | undefined) | null;
     declare rejectUnauthorized: boolean;
 
-    constructor(raw: Duplex, host: string, options: TlsOptions) {
+    // Node's (socket, options): a client over the socket, to options.host.
+    constructor(raw: Duplex, options: TlsOptions & { host?: string } = {}) {
       super({ allowHalfOpen: false, decodeStrings: true });
+      const host = options.host ?? 'localhost';
       this.raw = raw as Duplex & Partial<Socket>;
       this.engine = null;
       this.authorized = false;
@@ -695,7 +697,7 @@ export function createTls(net: Net, runtime: string, env: Record<string, string>
       }) as Duplex);
     // An address names no server (no SNI), unless the options do.
     const servername = options.servername ?? (net.module.isIP(host) ? '' : host);
-    const socket = new TLSSocket(raw, host, { ...options, servername });
+    const socket = new TLSSocket(raw, { ...options, host, servername });
     if (callback) socket.once('secureConnect', callback);
     return socket;
   }

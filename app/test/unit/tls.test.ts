@@ -90,3 +90,13 @@ describe('a connection closed before the handshake', () => {
     expect(ended).toBe(false);
   });
 });
+
+describe('TLSSocket', () => {
+  test("is Node's (socket, options)", () => {
+    const tls = createTls({ module: { isIP: () => 0 } } as never, 'http://localhost/', {});
+    const socket = new tls.TLSSocket(connecting(), { servername: 'example.com' });
+    expect(socket.servername).toBe('example.com');
+    expect(socket.encrypted).toBe(true);
+    socket.destroy();
+  });
+});
