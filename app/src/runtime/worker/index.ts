@@ -28,7 +28,7 @@ import { vfs } from '../vfs';
 import { words } from '../sh';
 import type { NifSource } from '../programs';
 import type { FilesChannel } from '../host/files';
-import { Channel, onPage } from './channel';
+import { Channel, END, onPage } from './channel';
 import { Process } from '../wasi/process';
 import { backendNif, get, siteNif } from './nif';
 import { brush, type BrushOptions, type Run } from './brush';
@@ -434,9 +434,7 @@ onmessage = async ({
           if (forward)
             for (const bytes of channel.input.splice(0))
               postMessage(
-                !channel.raw && bytes.length === 1 && bytes[0] === 4
-                  ? { kind: 'stdin', id, end: true }
-                  : { kind: 'stdin', id, bytes },
+                bytes === END ? { kind: 'stdin', id, end: true } : { kind: 'stdin', id, bytes },
               );
           channel.sleep(1000);
         }

@@ -2,24 +2,32 @@
 // project's files, as the shell runs its commands: `sh -c 'mix deps.get'`
 // (open_port's {spawn, Command}, System.shell; phx.new runs Mix that way)
 // and rebar3, the escript Mix builds rebar3 dependencies with.
+import { CHUNK, FRAME } from '@/runtime/host/node';
 import type { Context, Process } from './tailwind';
 
 // Start a node for `command` (['mix', 'deps.get']): its output is the
 // process's, and its exit status the process's; terminal(raw, signals):
-// it set the terminal's input mode. It takes the process's input and the
-// terminal's size.
+// it set the terminal's input mode. It takes the process's input (as
+// frames) and the terminal's size.
 export type StartNode = (
   command: string[],
   context: Context,
   output: (bytes: Uint8Array) => void,
   exit: (code: number) => void,
   terminal?: (raw: boolean, signals: boolean) => void,
-) => { stop(): void; input?(text: string): void; resize?(columns: number, rows: number): void };
+) => {
+  stop(): void;
+  frame?(kind: number, id: number, payload?: Uint8Array): void;
+  resize?(columns: number, rows: number): void;
+};
 
-const decoder = new TextDecoder();
+// INPUT frames' ids for a process's input (worker/channel.ts INPUT): its
+// bytes as they are, and their end.
+const PIPE = 1;
+const PIPE_END = 2;
 
 // Run `command` as a node; its exit status is the process's. What the
-// process reads is the node's input (its end a Ctrl+D, as typed), and the
+// process reads is the node's input, byte for byte, and then its end; the
 // terminal's mode the node sets is the process's to set.
 function run(start: StartNode, process: Process, command: string[], context: Context): void {
   const node = start(
@@ -32,7 +40,11 @@ function run(start: StartNode, process: Process, command: string[], context: Con
     },
     (raw, signals) => process.raw?.(raw, signals),
   );
-  process.oninput = (bytes) => node.input?.(bytes ? decoder.decode(bytes) : '\x04');
+  process.oninput = (bytes) => {
+    if (!bytes) return node.frame?.(FRAME.INPUT, PIPE_END);
+    for (let at = 0; at < bytes.length; at += CHUNK)
+      node.frame?.(FRAME.INPUT, PIPE, bytes.subarray(at, at + CHUNK));
+  };
   process.onresize = (columns, rows) => node.resize?.(columns, rows);
   const [columns, rows] = process.size?.() ?? [80, 24];
   node.resize?.(columns, rows);

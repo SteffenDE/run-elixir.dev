@@ -20,6 +20,12 @@ export const FRAME = {
   MODE: 14,
 };
 export const RING = 1 << 20;
+// INPUT frames' ids: the terminal's typing (Ctrl+D on an empty line its
+// end), or a process's input (programs/node.ts): its bytes as they are, and
+// their end.
+export const INPUT = { TERMINAL: 0, PIPE: 1, PIPE_END: 2 };
+// The end of the node's input, among its bytes (Channel.input).
+export const END = new Uint8Array([4]);
 
 // An address's bytes (4 or 16) as socket.js writes it.
 function decodeAddress(bytes: Uint8Array): string {
@@ -89,9 +95,12 @@ export class Channel {
       const net = this.network;
       if (kind === FRAME.INPUT) {
         // Ctrl+D on an empty line (the line discipline's end of input) is
-        // a page program's to read; nothing else reads it.
-        if (payload.length !== 1 || payload[0] !== 4 || this.reading !== null || this.raw)
-          this.input.push(payload);
+        // a page program's to read as the end, a key when
+        // raw; nothing else reads it.
+        if (id === INPUT.PIPE) this.input.push(payload);
+        else if (id === INPUT.PIPE_END) this.input.push(END);
+        else if (payload.length !== 1 || payload[0] !== 4 || this.raw) this.input.push(payload);
+        else if (this.reading !== null) this.input.push(END);
       } else if (kind === FRAME.MODE) this.mode(payload[0] === 1, payload[1] === 1);
       else if (kind === FRAME.INTERRUPT) this.interrupted = true;
       else if (kind === FRAME.TERMINATE) this.terminated = true;
@@ -140,11 +149,16 @@ export class Channel {
   sleep(ms: number): void {
     Atomics.wait(this.control, 0, Atomics.load(this.control, 1), ms);
   }
+  // Up to `max` bytes of the input (past its ends: what reads this has none).
   take(max: number): Uint8Array {
     const out: Uint8Array[] = [];
     let count = 0;
     while (this.input.length && count < max) {
       const chunk = this.input[0];
+      if (chunk === END) {
+        this.input.shift();
+        continue;
+      }
       const part = chunk.subarray(0, max - count);
       out.push(part);
       count += part.length;
