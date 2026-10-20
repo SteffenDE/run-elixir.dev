@@ -54,6 +54,51 @@ const SKIP_RESPONSE = new Set([
   'keep-alive',
 ]);
 
+// A status's reason, for an answer that gives none (HTTP/2's).
+const REASONS: Record<number, string> = {
+  200: 'OK',
+  201: 'Created',
+  202: 'Accepted',
+  204: 'No Content',
+  205: 'Reset Content',
+  206: 'Partial Content',
+  301: 'Moved Permanently',
+  302: 'Found',
+  303: 'See Other',
+  304: 'Not Modified',
+  307: 'Temporary Redirect',
+  308: 'Permanent Redirect',
+  400: 'Bad Request',
+  401: 'Unauthorized',
+  403: 'Forbidden',
+  404: 'Not Found',
+  405: 'Method Not Allowed',
+  406: 'Not Acceptable',
+  408: 'Request Timeout',
+  409: 'Conflict',
+  410: 'Gone',
+  411: 'Length Required',
+  412: 'Precondition Failed',
+  413: 'Payload Too Large',
+  414: 'URI Too Long',
+  415: 'Unsupported Media Type',
+  416: 'Range Not Satisfiable',
+  418: "I'm a Teapot",
+  422: 'Unprocessable Entity',
+  425: 'Too Early',
+  426: 'Upgrade Required',
+  428: 'Precondition Required',
+  429: 'Too Many Requests',
+  431: 'Request Header Fields Too Large',
+  451: 'Unavailable For Legal Reasons',
+  500: 'Internal Server Error',
+  501: 'Not Implemented',
+  502: 'Bad Gateway',
+  503: 'Service Unavailable',
+  504: 'Gateway Timeout',
+  505: 'HTTP Version Not Supported',
+};
+
 function indexOf(bytes: Uint8Array, pattern: number[], from = 0): number {
   outer: for (let i = from; i + pattern.length <= bytes.length; i++) {
     for (let j = 0; j < pattern.length; j++) if (bytes[i + j] !== pattern[j]) continue outer;
@@ -270,7 +315,14 @@ function byFetch(
           kept.push([name, value]);
       });
       const empty = bodiless || !response.body;
-      head(connection, response.status, response.statusText || 'OK', kept, !empty, close);
+      head(
+        connection,
+        response.status,
+        response.statusText || REASONS[response.status] || 'unknown',
+        kept,
+        !empty,
+        close,
+      );
       if (!empty) {
         try {
           const reader = response.body!.getReader();

@@ -35,4 +35,12 @@ describe("the gateway's answer", () => {
     );
     expect(answer).toMatch(/^content-length: 0\r$/m);
   });
+
+  test("without the site's reason gives the status's own", async () => {
+    const answer = await gateway(
+      'GET /missing HTTP/1.1\r\nHost: example.com\r\n\r\n',
+      new Response('no', { status: 404 }),
+    );
+    expect(answer).toMatch(/^HTTP\/1\.1 404 Not Found\r\n/);
+  });
 });
