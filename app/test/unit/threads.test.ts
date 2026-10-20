@@ -15,7 +15,7 @@ function thread(workerData: unknown) {
       return () => held.count--;
     },
     resolve: (file) => file,
-    self: { threadId: 1, file: null, code: '', workerData, argv: [], env: {} },
+    self: { threadId: 1, token: 2, file: null, code: '', workerData, argv: [], env: {} },
     post() {},
   });
   return { threads, held };

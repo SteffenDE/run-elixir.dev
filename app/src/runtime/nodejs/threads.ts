@@ -5,10 +5,13 @@
 // SharedArrayBuffers, WebAssembly memories and modules pass as they are
 // (napi-rs's threads share a memory this way).
 import { EventEmitter } from 'events';
+import { lockHeldUnder, lockStop, lockThread } from '../wasi/shared';
 
 // What a thread starts with, beside the process's own start fields.
 export interface ThreadStart {
   threadId: number;
+  // Its token in the process's lock (wasi/shared.ts).
+  token: number;
   file: string | null;
   code: string | null;
   workerData: unknown;
@@ -160,7 +163,15 @@ function nodePortsIn(value: unknown, hold: () => () => void, seen = new Set<unkn
     for (const each of Object.values(value)) nodePortsIn(each, hold, seen);
 }
 
+// Once thread `token` and those under it hold the lock no more: a moment
+// for one that was about to take it, then for its call to be answered.
+async function stopped(lock: SharedArrayBuffer, token: number): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  while (lockHeldUnder(lock, token)) await new Promise((resolve) => setTimeout(resolve, 5));
+}
+
 export function createThreads(host: ThreadHost) {
+  const lock = host.shared.lock as SharedArrayBuffer;
   const parentPort = host.self ? createParentPort(host) : null;
   nodePortsIn(host.self?.workerData, host.hold);
 
@@ -170,6 +181,7 @@ export function createThreads(host: ThreadHost) {
     private thread: globalThis.Worker;
     private release: (() => void) | null;
     private exited = false;
+    private token: number;
     // Assigned by emnapi, which calls it from its own 'message' listener:
     // Node's Worker calls no onmessage itself, nor does this one.
     onmessage: ((event: { data: unknown }) => void) | null = null;
@@ -186,6 +198,7 @@ export function createThreads(host: ThreadHost) {
     ) {
       super();
       this.threadId = nextThread++;
+      this.token = lockThread(lock, host.self?.token ?? 1);
       const blob = new Blob([`import ${JSON.stringify(host.script)};`], {
         type: 'text/javascript',
       });
@@ -199,6 +212,7 @@ export function createThreads(host: ThreadHost) {
           );
       const start: ThreadStart = {
         threadId: this.threadId,
+        token: this.token,
         file,
         code: options.eval ? name : null,
         workerData: options.workerData,
@@ -228,10 +242,13 @@ export function createThreads(host: ThreadHost) {
       else if (data.kind === 'exit') this.finish(data.code as number);
     }
 
+    // Its 'exit' now; the nested worker stopped once nothing under it
+    // holds the process's lock, which none of them takes again meanwhile.
     private finish(code: number) {
       if (this.exited) return;
       this.exited = true;
-      this.thread.terminate();
+      lockStop(lock, this.token);
+      void stopped(lock, this.token).then(() => this.thread.terminate());
       this.release?.();
       this.release = null;
       this.emit('exit', code);

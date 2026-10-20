@@ -1,0 +1,78 @@
+import { afterEach, describe, expect, test } from 'vitest';
+import {
+  lockHeldUnder,
+  lockStop,
+  lockThread,
+  processLock,
+  sharedClient,
+} from '../../src/runtime/wasi/shared';
+
+const realWait = Atomics.wait;
+afterEach(() => {
+  Atomics.wait = realWait;
+});
+
+// A channel to files.js, which `answer` answers in place of its wait for
+// the answer (the lock's word, as the call saw it, kept in `seen`).
+function channel(lock: SharedArrayBuffer, seen: number[]) {
+  const doorbell = new SharedArrayBuffer(4);
+  const shared = new SharedArrayBuffer(1024);
+  const control = new Int32Array(shared, 0, 2);
+  const answer = new TextEncoder().encode('{"ok":true}');
+  Atomics.wait = ((array: Int32Array, index: number, value: number, timeout?: number) => {
+    if (array.buffer !== shared) return realWait(array, index, value, timeout);
+    seen.push(Atomics.load(new Int32Array(lock), 0));
+    new DataView(shared, 8).setUint32(0, answer.length, true);
+    new Uint8Array(shared, 12).set(answer);
+    Atomics.store(control, 1, 4 + answer.length);
+    Atomics.store(control, 0, 2);
+    return 'ok';
+  }) as typeof Atomics.wait;
+  return { doorbell, shared };
+}
+
+describe("a process's lock", () => {
+  test('says whether a thread, or one under it, holds it', () => {
+    const lock = processLock();
+    const a = lockThread(lock, 1);
+    const b = lockThread(lock, a);
+    const c = lockThread(lock, 1);
+    const words = new Int32Array(lock);
+    Atomics.store(words, 0, b);
+    expect([a, b, c].map((token) => lockHeldUnder(lock, token))).toEqual([true, true, false]);
+    Atomics.store(words, 0, 1);
+    expect(lockHeldUnder(lock, a)).toBe(false);
+    expect(lockHeldUnder(lock, 1)).toBe(true);
+    Atomics.store(words, 0, 0);
+    expect(lockHeldUnder(lock, 1)).toBe(false);
+  });
+
+  test("is a thread's, by its token, for its call, and free after", () => {
+    const lock = processLock();
+    const a = lockThread(lock, 1);
+    const seen: number[] = [];
+    const { doorbell, shared } = channel(lock, seen);
+    const call = sharedClient(doorbell, shared, lock, a);
+    expect(call({ op: 'status' }).answer).toEqual({ ok: true });
+    expect(seen).toEqual([a]);
+    expect(Atomics.load(new Int32Array(lock), 0)).toBe(0);
+  });
+
+  test('is not taken by a thread under one being stopped: it waits for good', () => {
+    const lock = processLock();
+    const a = lockThread(lock, 1);
+    const b = lockThread(lock, a);
+    lockStop(lock, a);
+    const seen: number[] = [];
+    const { doorbell, shared } = channel(lock, seen);
+    const call = sharedClient(doorbell, shared, lock, b);
+    const lockWait = Atomics.wait;
+    Atomics.wait = ((array: Int32Array, index: number, value: number, timeout?: number) => {
+      if (array.buffer === lock) throw new Error('waits for good');
+      return lockWait(array, index, value, timeout);
+    }) as typeof Atomics.wait;
+    expect(() => call({ op: 'status' })).toThrow('waits for good');
+    expect(seen).toEqual([]);
+    expect(Atomics.load(new Int32Array(lock), 0)).toBe(0);
+  });
+});

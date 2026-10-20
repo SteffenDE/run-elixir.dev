@@ -18,23 +18,73 @@ export interface Shared {
   call: SharedCall;
 }
 
-// lock: a word every thread that shares the channel takes it with (a Node
-// process's worker threads, runtime/nodejs), one call at a time.
+// A process's lock (runtime/nodejs), which its worker threads share, one
+// call at a time: its word (0 when free, else its holder's token), the last
+// token given, and for each thread its parent's token and whether it is
+// being stopped. The process's own thread is 1. A thread being stopped (or
+// under one) takes the lock no more: it waits for good, for its parent to
+// stop it once nothing under it holds the lock (threads.ts), so that none
+// is stopped holding it.
+const THREADS = 1024;
+export const processLock = () => new SharedArrayBuffer(4 * (2 + 2 * THREADS));
+
+// A new thread's token, under `parent`'s.
+export function lockThread(lock: SharedArrayBuffer, parent: number): number {
+  const words = new Int32Array(lock);
+  const token = Atomics.add(words, 1, 1) + 2;
+  if (token < THREADS) Atomics.store(words, 2 + token, parent);
+  return token;
+}
+
+// Whether `token` is `under`, or a thread under it (one beyond the table's
+// is under the process alone).
+function lockUnder(words: Int32Array, token: number, under: number): boolean {
+  for (let at = token; at > 1; at = at < THREADS ? Atomics.load(words, 2 + at) : 1)
+    if (at === under) return true;
+  return under === 1;
+}
+
+// Thread `token` and those under it are being stopped.
+export function lockStop(lock: SharedArrayBuffer, token: number): void {
+  if (token < THREADS) Atomics.store(new Int32Array(lock), 2 + THREADS + token, 1);
+}
+
+// Whether thread `token`, or one under it, holds the lock.
+export function lockHeldUnder(lock: SharedArrayBuffer, token: number): boolean {
+  const words = new Int32Array(lock);
+  const holder = Atomics.load(words, 0);
+  return holder !== 0 && lockUnder(words, holder, token);
+}
+
+// token: the thread's (1, the process's own).
 export function sharedClient(
   doorbell: SharedArrayBuffer,
   channel: SharedArrayBuffer,
   lock?: SharedArrayBuffer,
+  token = 1,
 ): SharedCall {
   const call = unlocked(doorbell, channel);
   if (!lock) return call;
-  const word = new Int32Array(lock);
+  const words = new Int32Array(lock);
+  // The stop word of this thread, or of one it is under, that is set; -1.
+  const stopped = () => {
+    for (let at = token; at > 1 && at < THREADS; at = Atomics.load(words, 2 + at))
+      if (Atomics.load(words, 2 + THREADS + at)) return 2 + THREADS + at;
+    return -1;
+  };
   return (request, bytes) => {
-    while (Atomics.compareExchange(word, 0, 0, 1) !== 0) Atomics.wait(word, 0, 1, 10);
+    for (let holder; ;) {
+      // Being stopped: waits for good (the word stays set).
+      const stop = stopped();
+      if (stop >= 0) for (;;) Atomics.wait(words, stop, 1);
+      if ((holder = Atomics.compareExchange(words, 0, 0, token)) === 0) break;
+      Atomics.wait(words, 0, holder, 10);
+    }
     try {
       return call(request, bytes);
     } finally {
-      Atomics.store(word, 0, 0);
-      Atomics.notify(word, 0, 1);
+      Atomics.store(words, 0, 0);
+      Atomics.notify(words, 0, 1);
     }
   };
 }
