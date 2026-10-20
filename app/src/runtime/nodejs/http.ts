@@ -101,6 +101,11 @@ class IncomingMessage extends Readable {
     this.statusMessage = null;
   }
   _read() {}
+  // Destroyed before it is complete, as Node's: its connection with it.
+  _destroy(error: Error | null, callback: (error?: Error | null) => void) {
+    if (!this.complete && this.socket && !this.socket.destroyed) this.socket.destroy();
+    callback(error);
+  }
   setTimeout(ms: number, callback?: () => void) {
     this.socket.setTimeout(ms, callback);
     return this;

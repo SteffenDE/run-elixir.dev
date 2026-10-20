@@ -47,6 +47,39 @@ function get(answer: string) {
   );
 }
 
+// A GET answered with `answer` (the connection kept open), its response
+// destroyed once it has come: whether the connection was destroyed too.
+function destroyed(answer: string) {
+  const { http } = createHttp({ Server: EventEmitter } as never);
+  const socket = connection();
+  return new Promise<boolean>((resolve) => {
+    const req = http.request(
+      { createConnection: () => socket as never },
+      (res: Readable & { complete: boolean }) => {
+        res.on('error', () => {});
+        res.resume();
+        setTimeout(() => {
+          res.destroy();
+          setTimeout(() => resolve(socket.destroyed));
+        });
+      },
+    );
+    req.on('error', () => {});
+    req.end();
+    socket.push(answer);
+  });
+}
+
+describe('a response destroyed', () => {
+  test('before it is complete destroys its connection', async () => {
+    expect(await destroyed('HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc')).toBe(true);
+  });
+
+  test('once complete leaves its connection', async () => {
+    expect(await destroyed('HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc')).toBe(false);
+  });
+});
+
 describe('a response as the connection ends', () => {
   test('with all of its length is complete', async () => {
     expect(await get('HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc')).toEqual({
