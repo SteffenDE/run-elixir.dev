@@ -45,6 +45,21 @@ const bytesOf = (data: Bytes | Bytes[]): Uint8Array => {
   return new Uint8Array(data.buffer, data.byteOffset, data.byteLength).slice();
 };
 
+// A port to send to, as Node checks it.
+function portOf(port: unknown): number {
+  const n = typeof port === 'number' || (typeof port === 'string' && port.trim()) ? +port : NaN;
+  if (Number.isInteger(n) && n > 0 && n < 65536) return n;
+  const received =
+    typeof port === 'number'
+      ? `type number (${port})`
+      : typeof port === 'string'
+        ? `type string ('${port}')`
+        : String(port);
+  throw Object.assign(new RangeError(`Port should be > 0 and < 65536. Received ${received}.`), {
+    code: 'ERR_SOCKET_BAD_PORT',
+  });
+}
+
 export function createDgram(post: (message: unknown) => void, hold: Hold, dns: Dns) {
   const sockets = new Map<number, Socket>();
   const asked = new Map<number, (port: number | null) => void>();
@@ -144,11 +159,13 @@ export function createDgram(post: (message: unknown) => void, hold: Hold, dns: D
         }
       }
       if (this.closed) throw error('ERR_SOCKET_DGRAM_NOT_RUNNING', 'send', 'Not running');
+      // Not connected (or not yet): to the port it names, as Node's.
+      const named = this.peer ? 0 : portOf(args[0]);
       const to = this.peer
         ? Promise.resolve(this.peer)
         : this.addressOf(args[1] as string | undefined).then((address) => ({
             address,
-            port: Number(args[0]),
+            port: named,
           }));
       const release = hold();
       void Promise.all([this.bound(), to]).then(
