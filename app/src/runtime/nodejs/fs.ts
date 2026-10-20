@@ -32,15 +32,17 @@ export interface NodeError extends Error {
   errno: number;
   syscall: string;
   path?: string;
+  dest?: string;
 }
 
-export function fsError(errno: number, syscall: string, path?: string): NodeError {
+export function fsError(errno: number, syscall: string, path?: string, dest?: string): NodeError {
   const [code, number, text] = CODES[errno] ?? ['EIO', -5, 'i/o error'];
   const error = new Error(
-    `${code}: ${text}, ${syscall}${path === undefined ? '' : ` '${path}'`}`,
+    `${code}: ${text}, ${syscall}${path === undefined ? '' : ` '${path}'`}${dest === undefined ? '' : ` -> '${dest}'`}`,
   ) as NodeError;
   Object.assign(error, { code, errno: number, syscall });
   if (path !== undefined) error.path = path;
+  if (dest !== undefined) error.dest = dest;
   return error;
 }
 
@@ -117,6 +119,14 @@ const toBytes = (data: Data, encoding?: Encoding): Uint8Array =>
   typeof data === 'string'
     ? Buffer.from(data, encoding ?? 'utf8')
     : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+
+// A read's or write's position, or null for the file's own (null, -1).
+const positionOf = (position: unknown): number | null =>
+  typeof position === 'bigint'
+    ? Number(position)
+    : typeof position === 'number' && position >= 0
+      ? position
+      : null;
 
 // An open file: files.js's handle and where it reads and writes next.
 interface Open {
@@ -279,7 +289,8 @@ export function createFs(call: SharedCall, cwd: () => string, resolvePath: (p: s
       length ??= view.length - offset;
       if (fd === 0) return 0;
       const file = opened(fd, 'read');
-      const at = position ?? file.position;
+      const given = positionOf(position);
+      const at = given ?? file.position;
       const { bytes } = ask('read', file.path, {
         op: 'read',
         handle: file.handle,
@@ -287,7 +298,7 @@ export function createFs(call: SharedCall, cwd: () => string, resolvePath: (p: s
         length: Math.min(length, CHUNK),
       });
       view.set(bytes, offset);
-      if (position === null || position === undefined) file.position = at + bytes.length;
+      if (given === null) file.position = at + bytes.length;
       return bytes.length;
     },
     writeSync(
@@ -314,8 +325,9 @@ export function createFs(call: SharedCall, cwd: () => string, resolvePath: (p: s
         return bytes.length;
       }
       const file = opened(fd, 'write');
-      const end = writeAt(file, bytes, at ?? file.position);
-      if (at === null || at === undefined) file.position = end;
+      const given = positionOf(at);
+      const end = writeAt(file, bytes, given ?? file.position);
+      if (given === null) file.position = end;
       return bytes.length;
     },
     ftruncateSync(fd: number, size = 0): void {
@@ -400,7 +412,13 @@ export function createFs(call: SharedCall, cwd: () => string, resolvePath: (p: s
           at += `/${part}`;
           const { answer } = call({ op: 'stat', path: at, follow: true });
           if (!answer.error) {
-            if (answer.type !== 'dir') throw fsError(E.NOTDIR, 'mkdir', String(p));
+            // A file there is EEXIST, one on the way ENOTDIR.
+            if (answer.type !== 'dir')
+              throw fsError(
+                at === path.replace(/\/+$/, '') ? E.EXIST : E.NOTDIR,
+                'mkdir',
+                String(p),
+              );
             continue;
           }
           ask('mkdir', String(p), { op: 'mkdir', path: at });
@@ -446,8 +464,12 @@ export function createFs(call: SharedCall, cwd: () => string, resolvePath: (p: s
     renameSync(from: unknown, to: unknown): void {
       ask('rename', String(from), { op: 'rename', path: pathOf(from), to: pathOf(to) });
     },
-    copyFileSync(from: unknown, to: unknown): void {
-      sync.writeFileSync(to, sync.readFileSync(from) as Buffer);
+    copyFileSync(from: unknown, to: unknown, mode = 0): void {
+      const data = sync.readFileSync(from) as Buffer;
+      // COPYFILE_EXCL: not over a file there.
+      if (mode & 1 && sync.existsSync(to))
+        throw fsError(E.EXIST, 'copyfile', String(from), String(to));
+      sync.writeFileSync(to, data);
     },
     cpSync(from: unknown, to: unknown, options?: { recursive?: boolean }): void {
       const source = pathOf(from);

@@ -78,6 +78,59 @@ function makeFs() {
   return made.module as Record<string, (...args: never[]) => unknown>;
 }
 
+// What `f` throws: its code and message.
+function thrown(f: () => unknown) {
+  try {
+    f();
+  } catch (error) {
+    return `${(error as { code: string }).code} ${(error as Error).message}`;
+  }
+  return 'nothing';
+}
+
+describe('as Node', () => {
+  test('copyFileSync with COPYFILE_EXCL refuses a file there', () => {
+    const fs = makeFs();
+    fs.writeFileSync('f' as never, 'hello' as never);
+    fs.writeFileSync('g' as never, 'x' as never);
+    expect(thrown(() => fs.copyFileSync('f' as never, 'g' as never, 1 as never))).toBe(
+      "EEXIST EEXIST: file already exists, copyfile 'f' -> 'g'",
+    );
+    expect(fs.readFileSync('g' as never, 'utf8' as never)).toBe('x');
+    fs.copyFileSync('f' as never, 'h' as never, 1 as never);
+    expect(fs.readFileSync('h' as never, 'utf8' as never)).toBe('hello');
+  });
+
+  test('mkdirSync recursive: a file there is EEXIST, a file on the way ENOTDIR', () => {
+    const fs = makeFs();
+    fs.writeFileSync('f' as never, 'hello' as never);
+    const recursive = { recursive: true } as never;
+    expect(thrown(() => fs.mkdirSync('f' as never, recursive))).toBe(
+      "EEXIST EEXIST: file already exists, mkdir 'f'",
+    );
+    expect(thrown(() => fs.mkdirSync('f/sub' as never, recursive))).toBe(
+      "ENOTDIR ENOTDIR: not a directory, mkdir 'f/sub'",
+    );
+  });
+
+  test('a position of -1 is the current one', () => {
+    const fs = makeFs();
+    fs.writeFileSync('f' as never, 'hello world' as never);
+    const fd = fs.openSync('f' as never, 'r+' as never) as number;
+    const buffer = Buffer.alloc(5);
+    const read = () =>
+      fs.readSync(fd as never, buffer as never, 0 as never, 5 as never, -1 as never);
+    expect([read(), buffer.toString(), read(), buffer.toString()]).toEqual([
+      5,
+      'hello',
+      5,
+      ' worl',
+    ]);
+    fs.writeSync(fd as never, 'D' as never, -1 as never);
+    expect(fs.readFileSync('f' as never, 'utf8' as never)).toBe('hello worlD');
+  });
+});
+
 describe('promisify', () => {
   test('exists resolves whether the file is there', async () => {
     const fs = makeFs();
