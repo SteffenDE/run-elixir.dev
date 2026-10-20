@@ -865,16 +865,26 @@ class Agent {
   constructor(public options: Record<string, unknown> = {}) {}
 }
 
+// Node's, made from its options; without a message, one of the values.
 class AssertionError extends Error {
   code = 'ERR_ASSERTION';
-  constructor(
-    message: string,
-    public actual?: unknown,
-    public expected?: unknown,
-    public operator?: string,
-  ) {
-    super(message);
+  actual: unknown;
+  expected: unknown;
+  operator?: string;
+  generatedMessage: boolean;
+  constructor(options: {
+    message?: string;
+    actual?: unknown;
+    expected?: unknown;
+    operator?: string;
+  }) {
+    const { message, actual, expected, operator } = options;
+    super(message ?? `${inspect(actual)} ${operator} ${inspect(expected)}`);
     this.name = 'AssertionError';
+    this.actual = actual;
+    this.expected = expected;
+    this.operator = operator;
+    this.generatedMessage = message === undefined;
   }
 }
 
@@ -887,7 +897,14 @@ function createAssert() {
     operator?: string,
   ): never => {
     if (message instanceof Error) throw message;
-    throw new AssertionError((message as string) ?? fallback, actual, expected, operator);
+    const error = new AssertionError({
+      message: (message as string) ?? fallback,
+      actual,
+      expected,
+      operator,
+    });
+    error.generatedMessage = message === undefined;
+    throw error;
   };
   const looseEqual = (a: unknown, b: unknown): boolean => {
     // oxlint-disable-next-line eqeqeq -- assert.equal is ==.

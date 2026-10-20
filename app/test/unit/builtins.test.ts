@@ -129,6 +129,67 @@ describe('url.format', () => {
   });
 });
 
+describe('assert', () => {
+  type Assert = Record<string, (...args: unknown[]) => unknown> & {
+    AssertionError: new (options: object) => Error & Record<string, unknown>;
+  };
+  const assert = () => builtins()('assert') as Assert;
+
+  test.skip('throws takes a string as its message', async () => {
+    const a = assert();
+    a.throws(() => {
+      throw new Error('x');
+    }, 'message');
+    expect(() => a.throws(() => {}, 'message')).toThrow('Missing expected exception: message');
+    expect(() => a.throws(() => {}, TypeError, 'message')).toThrow(
+      'Missing expected exception (TypeError): message',
+    );
+    await a.rejects(Promise.reject(new Error('x')), 'message');
+    await expect(a.rejects(Promise.resolve(), 'message')).rejects.toThrow(
+      'Missing expected rejection: message',
+    );
+  });
+
+  test.skip('deepEqual compares Dates, Maps, Sets, RegExps and Errors, loosely', () => {
+    const a = assert();
+    a.deepEqual(new Date(1), new Date(1));
+    a.deepEqual(new Set([1]), new Set(['1']));
+    a.deepEqual(new Map([[1, { a: 1 }]]), new Map([[1, { a: '1' }]]));
+    a.deepEqual([1], ['1']);
+    for (const [x, y] of [
+      [new Date(1), new Date(2)],
+      [new Map([[1, 2]]), new Map([[1, 3]])],
+      [new Set([1]), new Set([2])],
+      [/a/g, /a/i],
+      [new Error('a'), new Error('b')],
+      [[1], { 0: 1 }],
+    ])
+      expect(() => a.deepEqual(x, y)).toThrow(a.AssertionError);
+  });
+
+  test.skip('has notDeepEqual', () => {
+    const a = assert();
+    a.notDeepEqual({ a: 1 }, { a: 2 });
+    expect(() => a.notDeepEqual({ a: 1 }, { a: '1' })).toThrow(
+      expect.objectContaining({ operator: 'notDeepEqual' }),
+    );
+  });
+
+  test('AssertionError takes its options', () => {
+    const { AssertionError } = assert();
+    const error = new AssertionError({ message: 'm', actual: 1, expected: 2, operator: 'op' });
+    expect({ ...error, message: error.message }).toMatchObject({
+      message: 'm',
+      actual: 1,
+      expected: 2,
+      operator: 'op',
+      code: 'ERR_ASSERTION',
+      generatedMessage: false,
+    });
+    expect(new AssertionError({ actual: 1, expected: 2, operator: 'op' }).message).toBe('1 op 2');
+  });
+});
+
 describe('stream/promises', () => {
   type Streams = Record<string, new (options: object) => NodeJS.ReadWriteStream>;
   const pipeline = () =>
