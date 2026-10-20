@@ -80,12 +80,16 @@ const level = (options?: Options) =>
 
 const zlibError = (message: string, errno = -3, code = 'Z_DATA_ERROR') =>
   Object.assign(new Error(message), { errno, code });
+const short = () => zlibError('unexpected end of file', -5, 'Z_BUF_ERROR');
 
-// What a corrupt or truncated input throws, as zlib's.
-const failed = (error: unknown) =>
-  typeof (error as { code?: unknown }).code === 'string'
-    ? (error as Error)
-    : zlibError((error as Error).message || 'invalid compressed data');
+// What a corrupt or truncated input throws, as zlib's (fflate's code 0 is
+// its unexpected EOF).
+const failed = (error: unknown) => {
+  const code = (error as { code?: unknown }).code;
+  if (typeof code === 'string') return error as Error;
+  if (code === 0) return short();
+  return zlibError((error as Error).message || 'invalid compressed data');
+};
 
 // gzip's members one after another, as zlib's gunzip reads them: each
 // inflated, and its end found by its trailer (its data's CRC and size);
@@ -110,16 +114,25 @@ function gunzip(data: Uint8Array): Uint8Array {
     ];
     let end = start;
     while (end + 8 <= data.length && trailer.some((b, i) => data[end + i] !== (b & 0xff))) end++;
-    if (end + 8 > data.length) throw zlibError('unexpected end of file', -5, 'Z_BUF_ERROR');
+    if (end + 8 > data.length) throw short();
     out.push(inflated);
     at = end + 8;
   } while (at < data.length && data[at] !== 0);
   return out.length === 1 ? out[0] : Buffer.concat(out);
 }
 
+// zlib's format, a header too short or wrong as zlib's says it.
+function unzlib(data: Uint8Array): Uint8Array {
+  if (data.length < 2) throw short();
+  if ((data[0] & 15) !== 8 || data[0] >> 4 > 7 || ((data[0] << 8) | data[1]) % 31)
+    throw zlibError('incorrect header check');
+  // Its header, an empty block and its checksum at least.
+  if (data.length < 8) throw short();
+  return fflate.unzlibSync(data);
+}
+
 // A gzip header's length.
 function gzipHeader(data: Uint8Array): number {
-  const short = () => zlibError('unexpected end of file', -5, 'Z_BUF_ERROR');
   if ([0x1f, 0x8b].some((b, i) => i < data.length && data[i] !== b))
     throw zlibError('incorrect header check');
   if (data.length > 2 && data[2] !== 8) throw zlibError('unknown compression method');
@@ -142,11 +155,11 @@ const sync = {
   deflateRawSync: (input: Input, options?: Options) =>
     buffer(fflate.deflateSync(bytes(input), { level: level(options) })),
   gunzipSync: (input: Input) => buffer(gunzip(bytes(input))),
-  inflateSync: (input: Input) => buffer(fflate.unzlibSync(bytes(input))),
+  inflateSync: (input: Input) => buffer(unzlib(bytes(input))),
   inflateRawSync: (input: Input) => buffer(fflate.inflateSync(bytes(input))),
   unzipSync: (input: Input) => {
     const data = bytes(input);
-    return buffer(data[0] === 0x1f && data[1] === 0x8b ? gunzip(data) : fflate.unzlibSync(data));
+    return buffer(data[0] === 0x1f && data[1] === 0x8b ? gunzip(data) : unzlib(data));
   },
 };
 
@@ -234,9 +247,42 @@ function transform(name: string, make: (options?: Options) => Streamer) {
   return Zlib;
 }
 
+// fflate's Gunzip, the last member's trailer checked at the end: what a
+// truncated input lacks.
+function gunzipStream(): Streamer {
+  const engine = new fflate.Gunzip();
+  let crc = 0;
+  let size = 0;
+  let tail = new Uint8Array(0);
+  const streamer: Streamer = {
+    ondata: () => {},
+    push(chunk, final) {
+      const joined = new Uint8Array(tail.length + chunk.length);
+      joined.set(tail);
+      joined.set(chunk, tail.length);
+      tail = joined.slice(-8);
+      engine.push(chunk, final);
+      if (!final) return;
+      const trailer = [crc, crc >>> 8, crc >>> 16, crc >>> 24, size, size >>> 8, size >>> 16];
+      if (tail.length < 8 || [...trailer, size >>> 24].some((b, i) => tail[i] !== (b & 0xff)))
+        throw short();
+    },
+  };
+  engine.ondata = (data, final) => {
+    crc = crc32(data, crc);
+    size += data.length;
+    streamer.ondata(data, final);
+  };
+  engine.onmember = () => {
+    crc = 0;
+    size = 0;
+  };
+  return streamer;
+}
+
 const classes = {
   Gzip: transform('Gzip', (o) => new fflate.Gzip({ level: level(o) })),
-  Gunzip: transform('Gunzip', () => new fflate.Gunzip()),
+  Gunzip: transform('Gunzip', gunzipStream),
   Deflate: transform('Deflate', (o) => new fflate.Zlib({ level: level(o) })),
   Inflate: transform('Inflate', () => new fflate.Unzlib()),
   DeflateRaw: transform('DeflateRaw', (o) => new fflate.Deflate({ level: level(o) })),
