@@ -122,17 +122,10 @@ export function createFetch(
         stream = new ReadableStream<Uint8Array>({
           start(controller) {
             res.on('data', (chunk: Uint8Array) => controller.enqueue(new Uint8Array(chunk)));
-            res.on('end', () => {
-              release();
-              controller.close();
-            });
-            res.on('error', (error: Error) => {
-              release();
-              controller.error(failed(error));
-            });
+            res.on('end', () => controller.close());
+            res.on('error', (error: Error) => controller.error(failed(error)));
           },
           cancel() {
-            release();
             res.destroy();
           },
         });
@@ -143,10 +136,33 @@ export function createFetch(
               coding === 'deflate' ? 'deflate' : 'gzip',
             ) as unknown as ReadableWritablePair<Uint8Array, Uint8Array>,
           );
-      } else {
-        res.resume();
-        release();
-      }
+      } else res.resume();
+      // The loop is held until the body is consumed: read to its end (or
+      // its read failed, or it was cancelled), or a body method settled
+      // (the browser's text() and json() settle a task or more after the
+      // last bytes).
+      if (stream) {
+        const reader = stream.getReader();
+        stream = new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            let read;
+            try {
+              read = await reader.read();
+            } catch (error) {
+              release();
+              return controller.error(error);
+            }
+            if (read.done) {
+              controller.close();
+              release();
+            } else controller.enqueue(read.value);
+          },
+          cancel(reason) {
+            release();
+            return reader.cancel(reason);
+          },
+        });
+      } else release();
       const response = new Response(stream, {
         status: res.statusCode,
         statusText: res.statusMessage ?? '',
@@ -155,6 +171,16 @@ export function createFetch(
       // url and redirected, as a fetched response has them.
       Object.defineProperty(response, 'url', { value: url.href });
       Object.defineProperty(response, 'redirected', { value: hops > 0 });
+      for (const name of ['arrayBuffer', 'blob', 'bytes', 'formData', 'json', 'text'] as const) {
+        const consume = (response as unknown as Record<string, () => Promise<unknown>>)[name];
+        if (typeof consume !== 'function') continue;
+        Object.defineProperty(response, name, {
+          value: () => {
+            const held = hold();
+            return consume.call(response).finally(held);
+          },
+        });
+      }
       return response;
     }
   };
