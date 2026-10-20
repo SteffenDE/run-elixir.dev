@@ -6,6 +6,7 @@
 import { Buffer } from './buffer';
 import { EventEmitter } from 'events';
 import * as streams from 'readable-stream';
+import { createPath } from './path';
 import { formatWithOptions, inspect } from './util';
 
 export const VERSION = 'v24.11.0';
@@ -31,6 +32,8 @@ export function createProcess(options: {
   // A worker thread's uncaught error: its parent's 'error' (Node prints
   // nothing in the thread).
   report?: (error: unknown) => void;
+  // What a path is, for chdir (undefined: nothing).
+  stat?: (path: string) => { isDirectory(): boolean } | undefined;
 }) {
   const { io } = options;
   let cwd = options.cwd;
@@ -377,8 +380,18 @@ export function createProcess(options: {
     stderr,
     stdin,
     cwd: () => cwd,
+    // To a directory, resolved against the one it is in, as Node's.
     chdir(dir: string) {
-      cwd = dir;
+      const target = createPath(() => cwd).resolve(String(dir));
+      const status = options.stat ? options.stat(target) : { isDirectory: () => true };
+      if (!status || !status.isDirectory()) {
+        const [code, errno, text] = status
+          ? ['ENOTDIR', -20, 'not a directory']
+          : ['ENOENT', -2, 'no such file or directory'];
+        const error = new Error(`${code}: ${text}, chdir '${cwd}' -> '${dir}'`);
+        throw Object.assign(error, { errno, code, syscall: 'chdir', path: cwd, dest: dir });
+      }
+      cwd = target;
     },
     exit: (code?: number) => end(Number(code ?? process.exitCode ?? 0)),
     reallyExit: (code?: number) => io.exit(Number(code ?? 0)),

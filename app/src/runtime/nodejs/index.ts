@@ -201,6 +201,11 @@ async function run(start: Start) {
     stdinTty: !thread && (start.stdinTty ?? false),
     raw: (on) => post({ kind: 'tty', raw: on }),
     report: thread ? (error) => post({ kind: 'error', error }) : undefined,
+    stat: (p) =>
+      (files.module.statSync as (p: string, o: object) => { isDirectory(): boolean } | undefined)(
+        p,
+        { throwIfNoEntry: false },
+      ),
   });
   if (!thread) {
     terminal = proc;
