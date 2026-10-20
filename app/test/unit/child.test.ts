@@ -60,4 +60,17 @@ describe('child_process', () => {
     expect(error?.code).toBe('ENOENT');
     expect(module.spawnSync('nothere').error).toMatchObject({ code: 'ENOENT' });
   });
+
+  test("exec's output is a Buffer with encoding null or 'buffer', else text", async () => {
+    const { module, answer } = children('hi\n', 0);
+    const run = (options: object) =>
+      new Promise<unknown>((resolve) => {
+        module.exec('echo hi', options, (_error, stdout) => resolve(stdout));
+        answer();
+      });
+    expect(Buffer.isBuffer(await run({ encoding: null }))).toBe(true);
+    expect(Buffer.isBuffer(await run({ encoding: 'buffer' }))).toBe(true);
+    expect(await run({})).toBe('hi\n');
+    expect(await run({ encoding: 'hex' })).toBe('68690a');
+  });
 });

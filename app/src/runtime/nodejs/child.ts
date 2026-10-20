@@ -232,10 +232,10 @@ export function createChildProcess(
   function collect(child: ChildProcess, options: SpawnOptions, callback?: Done) {
     const chunks: Buffer[] = [];
     child.stdout?.on('data', (chunk: Buffer) => chunks.push(chunk));
+    // Text in its encoding (utf8 unless given), else (null, 'buffer') a Buffer.
+    const encoding = options.encoding === undefined ? 'utf8' : options.encoding;
     const encode = (b: Buffer) =>
-      options.encoding === 'buffer'
-        ? b
-        : b.toString((options.encoding as BufferEncoding) ?? 'utf8');
+      encoding && encoding !== 'buffer' && Buffer.isEncoding(encoding) ? b.toString(encoding) : b;
     child.on('error', (error: Error) =>
       callback?.(error, encode(Buffer.alloc(0)), encode(Buffer.alloc(0))),
     );
