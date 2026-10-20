@@ -205,6 +205,8 @@ export class Interface extends EventEmitter {
   declare private recalled: number;
   declare private asked: ((answer: string) => void) | null;
   declare private buffer: string;
+  // Whether the last text ended with a line's \r, whose \n may come next.
+  declare private sawReturn: boolean;
   declare private unhook: () => void;
 
   constructor(input?: Stream | Options, output?: Stream, _completer?: unknown, terminal?: boolean) {
@@ -227,6 +229,7 @@ export class Interface extends EventEmitter {
     this.recalled = -1;
     this.asked = null;
     this.buffer = '';
+    this.sawReturn = false;
     const source = this.input;
     if (!source) {
       this.unhook = () => {};
@@ -262,11 +265,16 @@ export class Interface extends EventEmitter {
   }
 
   private lines(text: string) {
+    if (this.sawReturn && text) {
+      if (text.startsWith('\n')) text = text.slice(1);
+      this.sawReturn = false;
+    }
     this.buffer += text;
     for (;;) {
       const at = this.buffer.search(/\r\n|\n|\r/);
       if (at < 0) break;
       const line = this.buffer.slice(0, at);
+      this.sawReturn = at === this.buffer.length - 1 && this.buffer[at] === '\r';
       this.buffer = this.buffer.slice(at + (this.buffer.startsWith('\r\n', at) ? 2 : 1));
       this.emitLine(line);
     }

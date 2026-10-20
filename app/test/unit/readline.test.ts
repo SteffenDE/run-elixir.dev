@@ -19,4 +19,13 @@ describe('readline', () => {
     type('yes\nno\n');
     expect(got).toEqual(['answer yes', 'line no']);
   });
+
+  test('a \\r\\n split across chunks ends one line', () => {
+    const { got, type } = lines();
+    type('a\r');
+    type('\nb\r\n');
+    type('c\r');
+    type('d\n');
+    expect(got).toEqual(['line a', 'line b', 'line c', 'line d']);
+  });
 });
