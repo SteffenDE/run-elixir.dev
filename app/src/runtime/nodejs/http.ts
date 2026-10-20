@@ -564,23 +564,24 @@ export function createHttp(net: Net) {
         buffer = body.feed(buffer);
       };
       socket.on('data', ondata);
-      // The connection's end ends a body that lasts until it; one short of
-      // its length or its last chunk is aborted, as Node's is.
-      const ended = () => {
+      // The connection's end (`peer`: by the server) ends a body that lasts
+      // until it; one short of its length or its last chunk, or cut off by
+      // our own destroy, is aborted, as Node's is.
+      const ended = (peer: boolean) => {
         if (!body || body.done) return;
-        if (body.untilEnd) return body.finish();
+        if (body.untilEnd && peer) return body.finish();
         this.res!.aborted = true;
         this.res!.emit('aborted');
         fail(Object.assign(new Error('aborted'), { code: 'ECONNRESET' }));
       };
       socket.on('end', () => {
-        if (body) ended();
+        if (body) ended(true);
         else if (!this.res)
           fail(Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }));
       });
       socket.on('error', fail);
       socket.on('close', () => {
-        ended();
+        ended(false);
         this.emit('close');
       });
       socket.on('timeout', () => this.emit('timeout'));

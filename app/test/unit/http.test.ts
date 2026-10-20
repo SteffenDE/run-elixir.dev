@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { Duplex } from 'node:stream';
+import { Duplex, type Readable } from 'node:stream';
 import { describe, expect, test } from 'vitest';
 import { createHttp } from '../../src/runtime/nodejs/http';
 
@@ -80,4 +80,25 @@ describe('a response as the connection ends', () => {
       aborted: false,
     });
   });
+});
+
+test('a response with neither length nor chunks is aborted when its request is destroyed', async () => {
+  const { http } = createHttp({ Server: EventEmitter } as never);
+  const socket = connection();
+  const res = await new Promise<Readable & { complete: boolean; aborted: boolean; req: Readable }>(
+    (resolve) => {
+      const req = http.request({ createConnection: () => socket as never }, resolve);
+      req.on('error', () => {});
+      req.end();
+      socket.push('HTTP/1.1 200 OK\r\n\r\nabc');
+    },
+  );
+  const outcome = new Promise<string>((resolve) => {
+    res.on('end', () => resolve('end'));
+    res.on('error', (error: Error) => resolve(error.message));
+    res.resume();
+  });
+  res.req.destroy();
+  expect(await outcome).toBe('aborted');
+  expect(res).toMatchObject({ complete: false, aborted: true });
 });
