@@ -128,8 +128,22 @@ export function inspect(value: unknown, options: InspectOptions = {}): string {
     seen.push(v);
     try {
       if (Array.isArray(v)) {
-        const items = v.slice(0, 100).map((item) => show(item, level + 1, true));
-        if (v.length > 100) items.push(`... ${v.length - 100} more items`);
+        // A run of holes is one item: <n empty items>.
+        const items: string[] = [];
+        let i = 0;
+        for (; i < v.length && items.length < 100; i++) {
+          if (i in v) {
+            items.push(show(v[i], level + 1, true));
+            continue;
+          }
+          let end = i;
+          while (end + 1 < v.length && !(end + 1 in v)) end++;
+          const holes = end - i + 1;
+          items.push(style(`<${holes} empty item${holes === 1 ? '' : 's'}>`, 'undefined'));
+          i = end;
+        }
+        const more = v.length - i;
+        if (more) items.push(`... ${more} more item${more === 1 ? '' : 's'}`);
         const extra = Object.keys(v).filter((key) => !/^\d+$/.test(key));
         for (const key of extra) items.push(`${key}: ${show(object[key], level + 1, true)}`);
         return wrap(items, level, '', '[', ']');

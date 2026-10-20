@@ -10,6 +10,17 @@ describe('inspect', () => {
     expect(util.inspect({ x: { [custom]: () => 42 } })).toBe('{ x: 42 }');
     expect(util.inspect({ [custom]: () => 'text' })).toBe('text');
   });
+
+  test("an array's holes", () => {
+    // oxlint-disable-next-line no-sparse-arrays -- the holes.
+    expect(util.inspect([1, , 3])).toBe('[ 1, <1 empty item>, 3 ]');
+    // oxlint-disable-next-line no-sparse-arrays -- the holes.
+    expect(util.inspect([, , , 1])).toBe('[ <3 empty items>, 1 ]');
+    expect(util.inspect(new Array(5))).toBe('[ <5 empty items> ]');
+    expect(util.inspect(Array.from({ length: 101 }, (_, i) => i))).toMatch(
+      / 99,\s+\.\.\. 1 more item\n/,
+    );
+  });
 });
 
 describe('promisify', () => {
