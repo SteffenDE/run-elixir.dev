@@ -16,6 +16,7 @@ function builtins(options: { tty?: boolean; stdinTty?: boolean } = {}) {
     module: () => ({}),
     env: {},
     tty: options.tty ?? false,
+    stdinTty: options.stdinTty ?? false,
     wasi: () => ({}),
     threads: () => ({}),
     net: null,
@@ -69,6 +70,13 @@ describe('querystring', () => {
     expect(q.unescape('%zz%41+')).toBe('%zzA+');
     expect([...(q.unescapeBuffer('a+%41', true) as Uint8Array)]).toEqual([0x61, 0x20, 0x41]);
   });
+});
+
+test("tty.isatty answers stdin's for 0, stdout's and stderr's for 1 and 2", () => {
+  const isatty = (options: { tty: boolean; stdinTty: boolean }) =>
+    [0, 1, 2, 3].map((builtins(options)('tty') as { isatty(fd: number): boolean }).isatty);
+  expect(isatty({ tty: true, stdinTty: false })).toEqual([false, true, true, false]);
+  expect(isatty({ tty: false, stdinTty: true })).toEqual([true, false, false, false]);
 });
 
 describe('stream/promises', () => {

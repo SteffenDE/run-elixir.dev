@@ -91,7 +91,9 @@ export function createBuiltins(deps: {
   timers: Record<string, (...args: never[]) => unknown>;
   module: () => Record<string, unknown>;
   env: Record<string, string>;
+  // Whether stdout and stderr are the terminal, and whether stdin is.
   tty: boolean;
+  stdinTty: boolean;
   // node:wasi (wasi.ts) and worker_threads (threads.ts).
   wasi: () => Record<string, unknown>;
   threads: () => Record<string, unknown>;
@@ -396,7 +398,7 @@ export function createBuiltins(deps: {
             rootCertificates: [],
           }),
     tty: () => ({
-      isatty: (fd: number) => deps.tty && fd >= 0 && fd <= 2,
+      isatty: (fd: number) => (fd === 0 ? deps.stdinTty : deps.tty && (fd === 1 || fd === 2)),
       ReadStream: class ReadStream extends EventEmitter {},
       WriteStream: class WriteStream extends EventEmitter {},
     }),

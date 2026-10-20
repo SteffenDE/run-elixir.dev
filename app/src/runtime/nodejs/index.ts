@@ -253,6 +253,7 @@ async function run(start: Start) {
     module: () => loader.moduleBuiltin(),
     env,
     tty: start.tty ?? false,
+    stdinTty: !thread && (start.stdinTty ?? false),
     wasi: () => wasi,
     threads: () => ownThreads,
     net,
