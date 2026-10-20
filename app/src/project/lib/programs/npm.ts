@@ -8,9 +8,12 @@
 // scripts do not run.
 //
 // The tree is laid out as npm lays it out: each package as high as it can
-// go without another version of it in the way, nested under what needs it
-// otherwise. A package-lock.json's versions are kept where they still
-// satisfy, and one is written (lockfileVersion 3).
+// go without another version of it in the way (or hiding one from a
+// package below that uses it), nested under what needs it otherwise. A
+// peer that conflicts with what is wanted there first is warned of
+// (ERESOLVE), as with npm --legacy-peer-deps, and left out. A
+// package-lock.json's versions are kept where they still satisfy, and one
+// is written (lockfileVersion 3).
 import { maxSatisfying, satisfies, valid, validRange } from 'semver';
 import type { Files } from '@/runtime/host/files';
 import { entries, gunzip } from '@/runtime/wasi/fs';
