@@ -63,6 +63,8 @@ class Hash {
     return this;
   }
   digest(encoding?: BufferEncoding) {
+    // An HMAC's second is empty.
+    if (this.done && this instanceof Hmac) return output(new Uint8Array(0), encoding);
     if (this.done)
       throw Object.assign(new Error('Digest already called'), {
         code: 'ERR_CRYPTO_HASH_FINALIZED',
@@ -86,10 +88,12 @@ class Hash {
   }
 }
 
+class Hmac extends Hash {}
+
 export const hashes = {
   createHash: (name: string) => new Hash(algorithm(name).create()),
   createHmac: (name: string, key: string | ArrayBufferView) =>
-    new Hash(hmac.create(algorithm(name) as never, bytes(key)) as unknown as State),
+    new Hmac(hmac.create(algorithm(name) as never, bytes(key)) as unknown as State),
   // crypto.hash(algorithm, data, encoding = 'hex'): one digest at once.
   hash: (name: string, data: string | ArrayBufferView, encoding: BufferEncoding = 'hex') =>
     output(algorithm(name)(bytes(data)), encoding),
