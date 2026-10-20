@@ -294,7 +294,9 @@ of reach without it:
   id, port, host, via: 'tcp' }`), which `exec/host.ts`'s `dial` opens
   through the tailnet and pipes; `connected` carries the device's end
   (`socket.localAddress`), `refused` the error's code (`ENETUNREACH`
-  without Tailscale, and the setup hint; `ECONNREFUSED`, `ETIMEDOUT`).
+  without Tailscale, and the setup hint; `ECONNREFUSED`, `ETIMEDOUT`),
+  and `reset` a connection that broke off on the way (`ECONNRESET`, not
+  an `'end'`).
 - **UDP:** `dgram` sockets bind ports of the project's UDP (`udp-bind`,
   0 a free one), shared with the nodes' (`node.udpPorts`); a datagram to
   the machine's own address goes to a process's port or a node's, or to
