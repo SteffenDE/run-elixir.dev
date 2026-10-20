@@ -549,6 +549,23 @@ export function createFs(call: SharedCall, cwd: () => string, resolvePath: (p: s
       later(() => done(e));
     }
   };
+  // What util.promisify makes of them, as Node's.
+  const promisified = Symbol.for('nodejs.util.promisify.custom');
+  Object.assign(callbacks.exists as object, {
+    [promisified]: async (p: unknown) => sync.existsSync(p),
+  });
+  Object.assign(callbacks.read as object, {
+    [promisified]: async (fd: number, buffer: ArrayBufferView, ...rest: unknown[]) => ({
+      bytesRead: sync.readSync(fd, buffer, ...(rest as [number, number, number])),
+      buffer,
+    }),
+  });
+  Object.assign(callbacks.write as object, {
+    [promisified]: async (fd: number, data: Data, ...rest: unknown[]) => ({
+      bytesWritten: sync.writeSync(fd, data, ...(rest as [number])),
+      buffer: data,
+    }),
+  });
 
   // The promise forms.
   const promises: Record<string, unknown> = {};

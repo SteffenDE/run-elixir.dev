@@ -1,0 +1,101 @@
+import { describe, expect, test } from 'vitest';
+import { createFs } from '../../src/runtime/nodejs/fs';
+import { createUtil } from '../../src/runtime/nodejs/util';
+import { E } from '../../src/runtime/wasi/abi';
+
+const util = createUtil(() => {});
+
+// files.js's answers, in memory: directories and files by path.
+function files() {
+  const nodes = new Map<string, { dir: boolean; data: Uint8Array }>([
+    ['/', { dir: true, data: new Uint8Array() }],
+    ['/work', { dir: true, data: new Uint8Array() }],
+  ]);
+  const handles = new Map<number, string>();
+  let next = 1;
+  const parent = (path: string) => path.slice(0, path.lastIndexOf('/')) || '/';
+  const status = (path: string) => {
+    const node = nodes.get(path)!;
+    return { type: node.dir ? 'dir' : 'file', size: node.data.length, ino: 1, mtime: '0' };
+  };
+  const answer = (request: Record<string, unknown>, bytes?: Uint8Array) => {
+    const path = request.path as string;
+    const handle = request.handle as number;
+    const node = nodes.get(path ?? handles.get(handle));
+    switch (request.op) {
+      case 'stat':
+        return node ? status(path) : { error: E.NOENT };
+      case 'open': {
+        const oflags = request.oflags as number;
+        if (node && oflags & 1 && oflags & 4) return { error: E.EXIST };
+        if (!node) {
+          if (!(oflags & 1)) return { error: E.NOENT };
+          if (!nodes.get(parent(path))?.dir) return { error: E.NOENT };
+          nodes.set(path, { dir: false, data: new Uint8Array() });
+        }
+        if (oflags & 8) nodes.get(path)!.data = new Uint8Array();
+        handles.set(next, path);
+        return { handle: next++, ...status(path) };
+      }
+      case 'read': {
+        const offset = request.offset as number;
+        return { answer: {}, bytes: node!.data.slice(offset, offset + (request.length as number)) };
+      }
+      case 'write': {
+        const at = request.append ? node!.data.length : (request.offset as number);
+        const end = at + bytes!.length;
+        const data = new Uint8Array(Math.max(end, node!.data.length));
+        data.set(node!.data);
+        data.set(bytes!, at);
+        node!.data = data;
+        return { position: end };
+      }
+      case 'fstat':
+        return status(handles.get(handle)!);
+      case 'close':
+        handles.delete(handle);
+        return {};
+      case 'mkdir':
+        if (node) return { error: E.EXIST };
+        nodes.set(path, { dir: true, data: new Uint8Array() });
+        return {};
+    }
+    return { error: E.INVAL };
+  };
+  return (request: Record<string, unknown>, bytes?: Uint8Array) => {
+    const result = answer(request, bytes) as Record<string, unknown>;
+    const out = (result.bytes as Uint8Array) ?? new Uint8Array();
+    delete result.bytes;
+    return { answer: (result.answer ?? result) as never, bytes: out };
+  };
+}
+
+// A process's fs over files of its own, in /work.
+function makeFs() {
+  const resolve = (p: string) => (p.startsWith('/') ? p : `/work/${p}`);
+  const made = createFs(files(), () => '/work', resolve);
+  made.setLater((fn) => setTimeout(fn, 0));
+  return made.module as Record<string, (...args: never[]) => unknown>;
+}
+
+describe('promisify', () => {
+  test('exists resolves whether the file is there', async () => {
+    const fs = makeFs();
+    fs.writeFileSync('/work/a' as never, 'x' as never);
+    const exists = util.promisify(fs.exists as never) as (p: string) => Promise<unknown>;
+    expect(await exists('/work/a')).toBe(true);
+    expect(await exists('/work/b')).toBe(false);
+  });
+
+  test('read and write resolve how much and the buffer', async () => {
+    const fs = makeFs();
+    const fd = fs.openSync('/work/a' as never, 'w+' as never) as number;
+    const write = util.promisify(fs.write as never) as (...a: unknown[]) => Promise<unknown>;
+    const data = Buffer.from('hello');
+    expect(await write(fd, data, 0, 5, 0)).toEqual({ bytesWritten: 5, buffer: data });
+    const read = util.promisify(fs.read as never) as (...a: unknown[]) => Promise<unknown>;
+    const into = Buffer.alloc(5);
+    expect(await read(fd, into, 0, 5, 0)).toEqual({ bytesRead: 5, buffer: into });
+    expect(into.toString()).toBe('hello');
+  });
+});
