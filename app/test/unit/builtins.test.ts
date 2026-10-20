@@ -301,6 +301,23 @@ describe('timers/promises', () => {
   });
 });
 
+test('crypto.randomFillSync fills from offset for size, past 65536 bytes', () => {
+  const { randomFillSync } = builtins()('crypto') as {
+    randomFillSync(buffer: ArrayBufferView, offset?: number, size?: number): ArrayBufferView;
+  };
+  const big = new Uint8Array(200_000);
+  expect(randomFillSync(big)).toBe(big);
+  expect(big.subarray(150_000).some((b) => b !== 0)).toBe(true);
+  const small = new Uint8Array(64);
+  randomFillSync(small, 16, 32);
+  expect([...small.subarray(0, 16), ...small.subarray(48)].every((b) => b === 0)).toBe(true);
+  expect(small.subarray(16, 48).some((b) => b !== 0)).toBe(true);
+  const words = new Uint32Array(8);
+  randomFillSync(words, 4);
+  expect([...words.subarray(0, 4)]).toEqual([0, 0, 0, 0]);
+  expect(words.subarray(4).some((w) => w !== 0)).toBe(true);
+});
+
 describe('stream/promises', () => {
   type Streams = Record<string, new (options: object) => NodeJS.ReadWriteStream>;
   const pipeline = () =>

@@ -923,12 +923,34 @@ function createVm() {
 }
 
 function createCrypto() {
+  // getRandomValues', 65536 bytes at a time (its most).
+  const fill = (bytes: Uint8Array) => {
+    for (let at = 0; at < bytes.length; at += 65536)
+      crypto.getRandomValues(bytes.subarray(at, at + 65536) as Uint8Array<ArrayBuffer>);
+  };
   const randomBytes = (size: number, callback?: (e: unknown, b: Buffer) => void) => {
     const bytes = Buffer.alloc(size);
-    for (let at = 0; at < size; at += 65536)
-      crypto.getRandomValues(bytes.subarray(at, at + 65536) as Uint8Array<ArrayBuffer>);
+    fill(bytes);
     if (callback) queueMicrotask(() => callback(null, bytes));
     return bytes;
+  };
+  // offset and size in the view's elements, as Node has them.
+  const randomFillSync = <T extends ArrayBufferView | ArrayBuffer>(
+    buffer: T,
+    offset = 0,
+    size?: number,
+  ) => {
+    const view = ArrayBuffer.isView(buffer) ? buffer : new Uint8Array(buffer);
+    const element = (view as { BYTES_PER_ELEMENT?: number }).BYTES_PER_ELEMENT ?? 1;
+    const length = view.byteLength / element;
+    fill(
+      new Uint8Array(
+        view.buffer,
+        view.byteOffset + offset * element,
+        (size ?? length - offset) * element,
+      ),
+    );
+    return buffer;
   };
   return {
     webcrypto: crypto,
@@ -938,7 +960,7 @@ function createCrypto() {
     randomUUID: () => crypto.randomUUID(),
     randomBytes,
     pseudoRandomBytes: randomBytes,
-    randomFillSync: (array: Uint8Array) => crypto.getRandomValues(array as Uint8Array<ArrayBuffer>),
+    randomFillSync,
     randomInt: (min: number, max?: number) => {
       if (max === undefined) [min, max] = [0, min];
       return min + Math.floor(Math.random() * (max - min));
