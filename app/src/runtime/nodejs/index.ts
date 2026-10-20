@@ -15,6 +15,7 @@
 import { Buffer } from './buffer';
 import { createBuiltins, BUILTINS } from './builtins';
 import { createFetch } from './fetch';
+import { installClosedPromises } from './webstreams';
 import { createFs } from './fs';
 import { createLoader } from './loader';
 import { createNet, type Net, type NetMessage } from './net';
@@ -326,6 +327,8 @@ async function run(start: Start) {
   // has come whole). A read that waits on more (a socket, a timer) has
   // that to hold the loop, and a stream nothing will feed, nothing.
   holdWhile(hold);
+  // Web streams with Node's closed promise, for stream.finished (undici's).
+  installClosedPromises();
 
   // Node's globals over the worker's. self and navigator are the worker
   // scope's getters, which scripts assign as Node lets them (napi-rs's
