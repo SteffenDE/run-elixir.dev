@@ -229,7 +229,9 @@ fn connect(
     }
     let name = std::str::from_utf8(name).map_err(|e| e.to_string())?;
     let name = ServerName::try_from(name.to_owned()).map_err(|e| e.to_string())?;
-    let tls = ClientConnection::new(Arc::new(config), name).map_err(|e| e.to_string())?;
+    let mut tls = ClientConnection::new(Arc::new(config), name).map_err(|e| e.to_string())?;
+    // A write of any size: the process takes what it gives to send at once.
+    tls.set_buffer_limit(None);
     Ok(Connection { tls, plain: Vec::new(), closed: false, refused })
 }
 
