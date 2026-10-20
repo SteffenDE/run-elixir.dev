@@ -78,12 +78,61 @@ const level = (options?: Options) =>
     | 8
     | 9;
 
+const zlibError = (message: string, errno = -3, code = 'Z_DATA_ERROR') =>
+  Object.assign(new Error(message), { errno, code });
+
 // What a corrupt or truncated input throws, as zlib's.
 const failed = (error: unknown) =>
-  Object.assign(new Error((error as Error).message || 'invalid compressed data'), {
-    errno: -3,
-    code: 'Z_DATA_ERROR',
-  });
+  typeof (error as { code?: unknown }).code === 'string'
+    ? (error as Error)
+    : zlibError((error as Error).message || 'invalid compressed data');
+
+// gzip's members one after another, as zlib's gunzip reads them: each
+// inflated, and its end found by its trailer (its data's CRC and size);
+// what follows a zero byte is ignored.
+function gunzip(data: Uint8Array): Uint8Array {
+  const out: Uint8Array[] = [];
+  let at = 0;
+  do {
+    const start = at + gzipHeader(data.subarray(at));
+    const inflated = fflate.inflateSync(data.subarray(start));
+    const crc = crc32(inflated);
+    const size = inflated.length;
+    const trailer = [
+      crc,
+      crc >>> 8,
+      crc >>> 16,
+      crc >>> 24,
+      size,
+      size >>> 8,
+      size >>> 16,
+      size >>> 24,
+    ];
+    let end = start;
+    while (end + 8 <= data.length && trailer.some((b, i) => data[end + i] !== (b & 0xff))) end++;
+    if (end + 8 > data.length) throw zlibError('unexpected end of file', -5, 'Z_BUF_ERROR');
+    out.push(inflated);
+    at = end + 8;
+  } while (at < data.length && data[at] !== 0);
+  return out.length === 1 ? out[0] : Buffer.concat(out);
+}
+
+// A gzip header's length.
+function gzipHeader(data: Uint8Array): number {
+  const short = () => zlibError('unexpected end of file', -5, 'Z_BUF_ERROR');
+  if ([0x1f, 0x8b].some((b, i) => i < data.length && data[i] !== b))
+    throw zlibError('incorrect header check');
+  if (data.length > 2 && data[2] !== 8) throw zlibError('unknown compression method');
+  if (data.length < 10) throw short();
+  const flags = data[3];
+  let n = 10;
+  if (flags & 4) n += 2 + (data[10] | (data[11] << 8));
+  if (flags & 8) while (n < data.length && data[n++]);
+  if (flags & 16) while (n < data.length && data[n++]);
+  if (flags & 2) n += 2;
+  if (n >= data.length) throw short();
+  return n;
+}
 
 const sync = {
   gzipSync: (input: Input, options?: Options) =>
@@ -92,10 +141,13 @@ const sync = {
     buffer(fflate.zlibSync(bytes(input), { level: level(options) })),
   deflateRawSync: (input: Input, options?: Options) =>
     buffer(fflate.deflateSync(bytes(input), { level: level(options) })),
-  gunzipSync: (input: Input) => buffer(fflate.gunzipSync(bytes(input))),
+  gunzipSync: (input: Input) => buffer(gunzip(bytes(input))),
   inflateSync: (input: Input) => buffer(fflate.unzlibSync(bytes(input))),
   inflateRawSync: (input: Input) => buffer(fflate.inflateSync(bytes(input))),
-  unzipSync: (input: Input) => buffer(fflate.decompressSync(bytes(input))),
+  unzipSync: (input: Input) => {
+    const data = bytes(input);
+    return buffer(data[0] === 0x1f && data[1] === 0x8b ? gunzip(data) : fflate.unzlibSync(data));
+  },
 };
 
 const guarded =
