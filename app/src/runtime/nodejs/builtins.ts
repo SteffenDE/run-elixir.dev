@@ -961,6 +961,16 @@ function createCrypto() {
     randomBytes,
     pseudoRandomBytes: randomBytes,
     randomFillSync,
+    // randomFillSync's, its callback's afterwards: (buffer, [offset], [size], done).
+    randomFill: (buffer: ArrayBufferView | ArrayBuffer, ...args: unknown[]) => {
+      const done = args.pop() as (e: unknown, b: unknown) => void;
+      if (typeof done !== 'function')
+        throw Object.assign(new TypeError('The "callback" argument must be of type function'), {
+          code: 'ERR_INVALID_ARG_TYPE',
+        });
+      randomFillSync(buffer, ...(args as [number?, number?]));
+      queueMicrotask(() => done(null, buffer));
+    },
     randomInt: (min: number, max?: number) => {
       if (max === undefined) [min, max] = [0, min];
       return min + Math.floor(Math.random() * (max - min));

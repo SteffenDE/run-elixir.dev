@@ -318,6 +318,20 @@ test('crypto.randomFillSync fills from offset for size, past 65536 bytes', () =>
   expect(words.subarray(4).some((w) => w !== 0)).toBe(true);
 });
 
+test('crypto.randomFill fills as randomFillSync, then calls back', async () => {
+  const { randomFill } = builtins()('crypto') as {
+    randomFill(buffer: ArrayBufferView, ...args: unknown[]): void;
+  };
+  const small = new Uint8Array(64);
+  const filled = await new Promise((resolve) =>
+    randomFill(small, 16, 32, (_: unknown, b: unknown) => resolve(b)),
+  );
+  expect(filled).toBe(small);
+  expect([...small.subarray(0, 16), ...small.subarray(48)].every((b) => b === 0)).toBe(true);
+  expect(small.subarray(16, 48).some((b) => b !== 0)).toBe(true);
+  expect(() => randomFill(small)).toThrow(TypeError);
+});
+
 describe('stream/promises', () => {
   type Streams = Record<string, new (options: object) => NodeJS.ReadWriteStream>;
   const pipeline = () =>
