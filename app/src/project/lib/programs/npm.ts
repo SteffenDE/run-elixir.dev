@@ -185,6 +185,38 @@ function lookups(from: string, name: string): string[] {
   return out;
 }
 
+// Whether `manifest` at `location` would hide, from a package placed
+// below it, the copy of `name` that package uses, not satisfying it.
+function hides(
+  tree: Map<string, Placed>,
+  location: string,
+  name: string,
+  manifest: Manifest,
+): boolean {
+  for (const p of tree.values()) {
+    const m = p.manifest;
+    const spec =
+      m.dependencies?.[name] ?? m.optionalDependencies?.[name] ?? m.peerDependencies?.[name];
+    if (spec === undefined) continue;
+    const from = lookups(p.location, name);
+    const at = from.indexOf(location);
+    if (at === -1 || from.findIndex((l) => tree.has(l)) <= at) continue;
+    let target: { name: string; range: string };
+    try {
+      target = parseSpec(name, spec);
+    } catch {
+      continue;
+    }
+    if (
+      manifest.name !== target.name ||
+      !validRange(target.range) ||
+      !satisfies(manifest.version, target.range, { includePrerelease: true })
+    )
+      return true;
+  }
+  return false;
+}
+
 interface Want {
   from: string;
   name: string;
@@ -269,16 +301,28 @@ async function resolveTree(pkg: PackageJson, lock: Lock | null, warn: (text: str
           );
         continue;
       }
-      const location = path[Math.max(0, blocked - 1)] ?? path[path.length - 1];
-      const locked = lock?.packages?.[location];
-      const manifest =
-        (locked?.version &&
-        doc.versions[locked.version] &&
-        satisfies(locked.version, doc['dist-tags'][target.range] ?? target.range, {
-          includePrerelease: true,
-        })
-          ? doc.versions[locked.version]
-          : null) ?? pick(doc, target.range);
+      // The version for a place: the lock's there if it satisfies.
+      const versionAt = (at: string) => {
+        const locked = lock?.packages?.[at];
+        return (
+          (locked?.version &&
+          doc.versions[locked.version] &&
+          satisfies(locked.version, doc['dist-tags'][target.range] ?? target.range, {
+            includePrerelease: true,
+          })
+            ? doc.versions[locked.version]
+            : null) ?? pick(doc, target.range)
+        );
+      };
+      // As high as it goes below what is in the way, but not where it
+      // would hide another copy from a package below that uses it.
+      let location = path[0];
+      let manifest: Manifest | null = null;
+      for (let i = blocked - 1; i >= 0; i--) {
+        location = path[i];
+        manifest = versionAt(location);
+        if (!manifest || i === 0 || !hides(tree, location, w.name, manifest)) break;
+      }
       if (!manifest) {
         if (w.optional) continue;
         throw new NpmError(`${w.name}@${w.spec}: no version of ${target.name} matches`);

@@ -149,4 +149,27 @@ describe('npm install', () => {
       'node_modules/p1-react': '17.0.0',
     });
   });
+
+  test('a package goes no higher than where it would hide the copy another one uses', async () => {
+    const { fs } = registry([
+      { name: 'p2-x', version: '1.0.0' },
+      { name: 'p2-x', version: '2.0.0' },
+      { name: 'p2-d', version: '1.0.0' },
+      { name: 'p2-d', version: '2.0.0', dependencies: { 'p2-x': '^1' } },
+      { name: 'p2-e', version: '1.0.0' },
+      { name: 'p2-e', version: '2.0.0', dependencies: { 'p2-x': '^2' } },
+      { name: 'p2-a', version: '1.0.0', dependencies: { 'p2-d': '^2', 'p2-e': '^2' } },
+    ]);
+    const deps = { 'p2-x': '^1', 'p2-d': '^1', 'p2-e': '^1', 'p2-a': '1.0.0' };
+    await npm(fs, { dependencies: deps }, 'install');
+    expect(await installed(fs)).toEqual({
+      'node_modules/p2-a': '1.0.0',
+      'node_modules/p2-a/node_modules/p2-d': '2.0.0',
+      'node_modules/p2-a/node_modules/p2-e': '2.0.0',
+      'node_modules/p2-a/node_modules/p2-e/node_modules/p2-x': '2.0.0',
+      'node_modules/p2-d': '1.0.0',
+      'node_modules/p2-e': '1.0.0',
+      'node_modules/p2-x': '1.0.0',
+    });
+  });
 });
