@@ -241,6 +241,66 @@ describe('events.on', () => {
   });
 });
 
+describe('timers/promises', () => {
+  type Options = { signal?: AbortSignal; ref?: boolean };
+  type Timers = {
+    setTimeout(ms: number, value?: unknown, options?: Options): Promise<unknown>;
+    setImmediate(value?: unknown, options?: Options): Promise<unknown>;
+    setInterval(ms: number, value?: unknown, options?: Options): AsyncIterableIterator<unknown>;
+  };
+  const timers = () => builtins()('timers/promises') as Timers;
+
+  test('setTimeout and setImmediate heed their signal', async () => {
+    const t = timers();
+    expect(await t.setTimeout(1, 'v')).toBe('v');
+    await expect(t.setTimeout(1, 'v', { signal: AbortSignal.abort() })).rejects.toMatchObject({
+      name: 'AbortError',
+      code: 'ABORT_ERR',
+    });
+    const controller = new AbortController();
+    const waiting = t.setTimeout(10_000, 'v', { signal: controller.signal });
+    controller.abort();
+    await expect(waiting).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(t.setImmediate('v', { signal: AbortSignal.abort() })).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+  });
+
+  test('ref: false unrefs the timer', async () => {
+    let unrefs = 0;
+    const timer = { unref: () => unrefs++ };
+    const fake = (fn: () => void) => {
+      queueMicrotask(fn);
+      return timer;
+    };
+    const process = Object.assign(new EventEmitter(), { stderr: { write() {} } });
+    const t = createBuiltins({
+      ...({} as Parameters<typeof createBuiltins>[0]),
+      process: process as never,
+      timers: { setTimeout: fake, setImmediate: fake, clearTimeout() {} } as never,
+    })('timers/promises') as Timers;
+    await t.setTimeout(1, 'v', { ref: false });
+    await t.setTimeout(1, 'v');
+    expect(unrefs).toBe(1);
+  });
+
+  test('setInterval yields its value each time, until left or aborted', async () => {
+    const t = timers();
+    let count = 0;
+    for await (const value of t.setInterval(1, 'tick')) {
+      expect(value).toBe('tick');
+      if (++count === 3) break;
+    }
+    expect(count).toBe(3);
+    const controller = new AbortController();
+    const iterator = t.setInterval(1, 'tick', { signal: controller.signal });
+    expect(await iterator.next()).toEqual({ value: 'tick', done: false });
+    const next = iterator.next();
+    controller.abort();
+    await expect(next).rejects.toMatchObject({ name: 'AbortError' });
+  });
+});
+
 describe('stream/promises', () => {
   type Streams = Record<string, new (options: object) => NodeJS.ReadWriteStream>;
   const pipeline = () =>

@@ -371,26 +371,7 @@ export function createBuiltins(deps: {
     string_decoder: () => ({ StringDecoder }),
     sys: () => util,
     timers: () => timers,
-    'timers/promises': () => ({
-      setTimeout: (ms?: number, value?: unknown) =>
-        new Promise((resolve) =>
-          (timers.setTimeout as (f: () => void, ms?: number) => void)(() => resolve(value), ms),
-        ),
-      setImmediate: (value?: unknown) =>
-        new Promise((resolve) =>
-          (timers.setImmediate as (f: () => void) => void)(() => resolve(value)),
-        ),
-      scheduler: {
-        wait: (ms: number) =>
-          new Promise((resolve) =>
-            (timers.setTimeout as (f: (v?: unknown) => void, ms?: number) => void)(resolve, ms),
-          ),
-        yield: () =>
-          new Promise((resolve) =>
-            (timers.setImmediate as (f: (v?: unknown) => void) => void)(resolve),
-          ),
-      },
-    }),
+    'timers/promises': () => createTimersPromises(timers),
     tls: () =>
       deps.net
         ? createTls(deps.net, deps.runtime, deps.env)
@@ -497,17 +478,93 @@ function http2Constants(): Record<string, unknown> {
   });
 }
 
+// Node's AbortError, for what a signal cancelled.
+function abortError(signal?: AbortSignal) {
+  return Object.assign(new Error('The operation was aborted'), {
+    name: 'AbortError',
+    code: 'ABORT_ERR',
+    cause: signal?.reason,
+  });
+}
+
+// timers/promises on the process's timers: each takes a signal, which
+// cancels it, and ref: false, which unrefs its timer.
+function createTimersPromises(timers: Record<string, (...args: never[]) => unknown>) {
+  type Options = { signal?: AbortSignal; ref?: boolean };
+  type Timer = { unref?: () => void };
+  const schedule = timers as unknown as {
+    setTimeout(fn: () => void, ms?: number): Timer;
+    setImmediate(fn: () => void): Timer;
+    setInterval(fn: () => void, ms?: number): Timer;
+    clearTimeout(timer: Timer): void;
+    clearInterval(timer: Timer): void;
+  };
+  // `value` once `start`'s timer calls back.
+  const later = <T>(start: (fn: () => void) => Timer, value: T, options: Options = {}) =>
+    new Promise<T>((resolve, reject) => {
+      const { signal, ref = true } = options;
+      if (signal?.aborted) return reject(abortError(signal));
+      const abort = () => {
+        schedule.clearTimeout(timer);
+        reject(abortError(signal));
+      };
+      const timer = start(() => {
+        signal?.removeEventListener('abort', abort);
+        resolve(value);
+      });
+      if (!ref) timer.unref?.();
+      signal?.addEventListener('abort', abort, { once: true });
+    });
+  const setTimeout = <T>(ms?: number, value?: T, options?: Options) =>
+    later((fn) => schedule.setTimeout(fn, ms), value, options);
+  const setImmediate = <T>(value?: T, options?: Options) =>
+    later((fn) => schedule.setImmediate(fn), value, options);
+  // `value` each time the interval comes round, as many times as it has.
+  async function* setInterval<T>(ms?: number, value?: T, options: Options = {}) {
+    const { signal, ref = true } = options;
+    if (signal?.aborted) throw abortError(signal);
+    let pending = 0;
+    let waiting: { resolve: () => void; reject: (error: unknown) => void } | undefined;
+    const interval = schedule.setInterval(() => {
+      pending++;
+      waiting?.resolve();
+      waiting = undefined;
+    }, ms);
+    if (!ref) interval.unref?.();
+    const abort = () => {
+      schedule.clearInterval(interval);
+      waiting?.reject(abortError(signal));
+      waiting = undefined;
+    };
+    signal?.addEventListener('abort', abort, { once: true });
+    try {
+      for (;;) {
+        if (signal?.aborted) throw abortError(signal);
+        if (!pending) await new Promise<void>((resolve, reject) => (waiting = { resolve, reject }));
+        for (; pending > 0; pending--) yield value;
+      }
+    } finally {
+      schedule.clearInterval(interval);
+      signal?.removeEventListener('abort', abort);
+    }
+  }
+  return {
+    setTimeout,
+    setImmediate,
+    setInterval,
+    scheduler: {
+      wait: (ms: number, options?: Options) => setTimeout(ms, undefined, options),
+      yield: () => setImmediate(),
+    },
+  };
+}
+
 // events.on: an async iterator of an event's arguments, until it is
 // returned from, an 'error' (which it throws, after the events before it)
 // or its signal's abort.
 function on(emitter: EventEmitter, event: string, options: { signal?: AbortSignal } = {}) {
   const { signal } = options;
-  const aborted = () =>
-    Object.assign(new Error('The operation was aborted'), {
-      name: 'AbortError',
-      code: 'ABORT_ERR',
-      cause: signal?.reason,
-    });
+  const aborted = () => abortError(signal);
   if (signal?.aborted) throw aborted();
   const queue: unknown[][] = [];
   const waiting: {
