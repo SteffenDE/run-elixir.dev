@@ -105,8 +105,10 @@ function head(
     `HTTP/1.1 ${status} ${reason}`,
     close ? 'connection: close' : 'connection: keep-alive',
   ];
+  // Without a body: its length 0, unless the site's is kept (the length a
+  // HEAD's or a 304's answer has no body of).
   if (chunked) lines.push('transfer-encoding: chunked');
-  else lines.push('content-length: 0');
+  else if (!headers.some(([name]) => name === 'content-length')) lines.push('content-length: 0');
   for (const [name, value] of headers) lines.push(`${name}: ${value}`);
   connection.write(encoder.encode(lines.join('\r\n') + '\r\n\r\n'));
 }
@@ -261,11 +263,13 @@ function byFetch(
             'the site may not allow cross-origin requests\n',
         );
       }
+      const bodiless = method === 'HEAD' || [204, 304].includes(response.status);
       const kept: [string, string][] = [];
       response.headers.forEach((value, name) => {
-        if (!SKIP_RESPONSE.has(name)) kept.push([name, value]);
+        if (!SKIP_RESPONSE.has(name) || (bodiless && name === 'content-length'))
+          kept.push([name, value]);
       });
-      const empty = method === 'HEAD' || [204, 304].includes(response.status) || !response.body;
+      const empty = bodiless || !response.body;
       head(connection, response.status, response.statusText || 'OK', kept, !empty, close);
       if (!empty) {
         try {
