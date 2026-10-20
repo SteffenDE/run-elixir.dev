@@ -2,7 +2,9 @@
 // node_modules and NODE_PATH, package.json's main, exports and imports),
 // CommonJS evaluated in a function as Node wraps it, and ES modules (and
 // TypeScript, whose types Node strips) turned into CommonJS by sucrase, so
-// that a module loads synchronously however it is required or imported.
+// that a module loads synchronously however it is required or imported
+// (one that awaits at its top level, or imports one that does, runs once
+// those imports have).
 // import() answers a namespace as Node's does: an ES module's exports, a
 // CommonJS module's as its default and its names.
 import { transform } from 'sucrase';
@@ -403,29 +405,44 @@ export function createLoader(options: {
       async = true;
     }
     const load = (specifier: string) => dynamicImport(specifier, module);
-    const result = esm
-      ? fn.call(
-          undefined,
-          module.exports,
-          makeRequire(module, module.path, true),
-          module,
-          meta,
-          load,
-        )
-      : fn.call(
-          module.exports,
-          module.exports,
-          module.require,
-          module,
-          file,
-          module.path,
-          meta,
-          load,
-        );
-    if (async) {
-      module.evaluation = (result as Promise<void>).then(() => {
-        module.loaded = true;
-      });
+    const nodeRequire = makeRequire(module, module.path, true);
+    // An ES module's imports (the loader's require calls sucrase made),
+    // loaded in their order before its body, as Node links them; those
+    // still awaiting at their top level, which its body waits for. (Its
+    // exports say they are an ES module's already, for an import back.)
+    const awaiting: Promise<void>[] = [];
+    if (esm) {
+      Object.defineProperty(module.exports, '__esModule', { value: true });
+      for (const [, , specifier] of code.matchAll(/__nodeRequire\((['"])([^'"\\]*)\1\)/g)) {
+        nodeRequire(specifier);
+        const evaluation =
+          cache[resolve(specifier, module.path, module, undefined, true)]?.evaluation;
+        if (evaluation) awaiting.push(evaluation);
+      }
+    }
+    const body = () =>
+      esm
+        ? fn.call(undefined, module.exports, nodeRequire, module, meta, load)
+        : fn.call(
+            module.exports,
+            module.exports,
+            module.require,
+            module,
+            file,
+            module.path,
+            meta,
+            load,
+          );
+    // A module that awaits, or waits for an import that does: its
+    // evaluation, until it has run.
+    const done = () => {
+      module.loaded = true;
+      module.evaluation = null;
+    };
+    if (awaiting.length) module.evaluation = Promise.all(awaiting).then(body).then(done);
+    else {
+      const result = body();
+      if (async) module.evaluation = (result as Promise<void>).then(done);
     }
   };
 

@@ -89,3 +89,58 @@ describe("an ES module's require", () => {
     expect((loader.cache[`${root}/main.mts`].exports as { kind: string }).kind).toBe('plain');
   });
 });
+
+describe('an import of a module that awaits at its top level', () => {
+  const AWAITS = {
+    'awaits.mjs': 'export const value = await Promise.resolve(42);',
+    'between.mjs': "export { value } from './awaits.mjs';",
+  };
+  const exportsOf = (loader: ReturnType<typeof project>['loader'], file: string) =>
+    loader.cache[file].exports as Record<string, unknown>;
+
+  test('runs its importer once it has its value', async () => {
+    const { root, loader } = project({
+      ...AWAITS,
+      'main.mjs': "import { value } from './awaits.mjs'; export const seen = value;",
+    });
+    await loader.runMain(`${root}/main.mjs`);
+    expect(exportsOf(loader, `${root}/main.mjs`).seen).toBe(42);
+  });
+
+  test('holds the importers of its importer too', async () => {
+    const { root, loader } = project({
+      ...AWAITS,
+      'main.mjs': "import { value } from './between.mjs'; export const seen = value;",
+    });
+    await loader.runMain(`${root}/main.mjs`);
+    expect(exportsOf(loader, `${root}/main.mjs`).seen).toBe(42);
+  });
+
+  test('by import() too', async () => {
+    const { root, loader } = project({
+      ...AWAITS,
+      'main.mjs': "export const seen = (await import('./between.mjs')).value;",
+    });
+    await loader.runMain(`${root}/main.mjs`);
+    expect(exportsOf(loader, `${root}/main.mjs`).seen).toBe(42);
+  });
+
+  test('once it has run, holds no importer', async () => {
+    const { root, loader } = project({
+      ...AWAITS,
+      'main.mjs': `import { createRequire } from 'module';
+        await import('./awaits.mjs');
+        export const seen = createRequire(import.meta.url)('./between.mjs').value;`,
+    });
+    await loader.runMain(`${root}/main.mjs`);
+    expect(exportsOf(loader, `${root}/main.mjs`).seen).toBe(42);
+  });
+
+  test('that fails fails its importer', async () => {
+    const { root, loader } = project({
+      'fails.mjs': "await null; throw new Error('no');",
+      'main.mjs': "import './fails.mjs';",
+    });
+    await expect(loader.runMain(`${root}/main.mjs`)).rejects.toThrow('no');
+  });
+});
