@@ -32,21 +32,21 @@ in `node_modules/.bin`) with it.
 | File | What it is |
 | --- | --- |
 | `index.ts` | The entry: `node`'s flags (`-e`, `-p`, `-r`, `--version`), a script or a thread, the globals (`process`, `Buffer`, `console`, timers, Node's `MessageChannel`, assignable `self` and `navigator`), uncaught errors and rejections. |
-| `fs.ts` | `fs` over the channel: the synchronous calls as they are, the callback and promise forms on top; Node's error codes from WASI's. `watch`, `watchFile` and `promises.watch` hear what changed (below). |
-| `loader.ts` | `require` with Node's resolution (paths, `node_modules` and `NODE_PATH`, `package.json`'s `main`, `exports` and `imports` with Node's conditions: `node`, `require` or `import`, `module-sync`, `default`; a require that finds no entry of its own takes the import one). CommonJS in Node's wrapper; ES modules and TypeScript turned into CommonJS by sucrase, so a module loads synchronously however it is required or imported; one that awaits at its top level, or imports one that does, runs its body once those imports have run. An ES module's own `require` (`createRequire`'s) stays its own. `import()` answers namespaces as Node's does and holds the loop. |
-| `source.ts` | A scan of code, strings, templates, comments and regular expressions: the loader's rewrites (`import.meta`, `require(`, `import(`, `exports."…"`) touch code alone. |
+| `fs.ts` | `fs` over the channel: the synchronous calls as they are, the callback and promise forms on top; Node's error codes from WASI's. `watch`, `watchFile` and `promises.watch` hear what changed (below). `createReadStream` and `createWriteStream` (and a `FileHandle`'s) on its open, read and write. |
+| `loader.ts` | `require` with Node's resolution (paths, `node_modules` and `NODE_PATH`, `package.json`'s `main`, `exports` and `imports` with Node's conditions: `node`, `require` or `import`, `module-sync`, `default`; a require that finds no entry of its own takes the import one). CommonJS in Node's wrapper; ES modules and TypeScript turned into CommonJS by sucrase, so a module loads synchronously however it is required or imported; one that awaits at its top level, or imports one that does, runs its body once those imports have run. An ES module's own `require` (`createRequire`'s) stays its own. An import of CommonJS has its `module.exports` as the default, `__esModule` or not, as Node's. `import()` answers namespaces as Node's does and holds the loop. |
+| `source.ts` | A scan of code, strings, templates, comments and regular expressions: the loader's rewrites (`import.meta`, `require(`, `import(`, `exports."…"`) touch code alone (and `import(` as a call, not a method named `import`). |
 | `process.ts` | `process`, `console`, timers. The process ends when nothing holds its loop, as Node's: timers, intervals, immediates, pending `import()`, workers and ports that are ref'd; promises are not. `process.nextTick` is one queue drained whole before promise jobs queued meanwhile, as Node's, and readable-stream's too (its `process` package is `process-shim.ts`, whose own nextTick ran on a timer). |
 | `webstreams.ts` | The browser's web streams with the closed promise Node's carry, for `stream.finished()` on a web stream (undici calls it on a response's body), settled as their consumer sees them end. |
 | `fetch.ts` | The global `fetch`, Node's: by the process's own `http` and `https` (below). |
-| `threads.ts` | `worker_threads`: a `Worker` is a nested worker running `nodejs.js` as a thread of the same process, sharing its files channel (one call at a time, by a lock in shared memory); messages as structured clones (shared memories, WebAssembly modules); a thread's output and uncaught error go to its parent. Node's `MessageChannel`: ports with `ref`/`unref` and `on('message')`. |
+| `threads.ts` | `worker_threads`: a `Worker` is a nested worker running `nodejs.js` as a thread of the same process, sharing its files channel (one call at a time, by a lock in shared memory); messages as structured clones (shared memories, WebAssembly modules); a thread's output and uncaught error go to its parent. Node's `MessageChannel`: ports with `ref`/`unref` and `on('message')`, and so is a port a thread or its parent receives. A thread stopped while it holds the lock holds it no longer. `receiveMessageOnPort` answers nothing: a browser's port is read by the event loop alone. |
 | `wasi.ts` | `node:wasi` over the runtime's WASI (`wasi/index.ts`), on the shared files. |
-| `net.ts`, `http.ts` | `net.Server`, `net.Socket` and `net.connect` on the project's ports, and to other hosts through the tailnet (below); `http.createServer` over them: requests with a body by length or in chunks, kept connections, `upgrade` (a WebSocket), responses with Node's header calls, by length or in chunks; `http.request` and `get`, each on a connection of its own (no pooling), with `upgrade` too; `https.request` and `get`, the same over HTTPS the exec frame carries (below). |
-| `tls.ts` | `tls.connect` and `TLSSocket`: rustls built to WebAssembly (`tls/`, below), over a socket it opens or one it is given. |
+| `net.ts`, `http.ts` | `net.Server`, `net.Socket` and `net.connect` on the project's ports, and to other hosts through the tailnet (below); `http.createServer` over them: requests with a body by length or in chunks, kept connections (those pipelined before the client ends its side answered too), `upgrade` (a WebSocket), a request and its response that `'close'` when the client goes, responses with Node's header calls, by length or in chunks; `http.request` and `get`, each on a connection of its own (no pooling), with `upgrade` too; `https.request` and `get`, the same over HTTPS the exec frame carries (below). |
+| `tls.ts` | `tls.connect` and `TLSSocket`: rustls built to WebAssembly (`tls/`, below), over a socket it opens or one it is given. A peer certificate's subject, issuer and altnames, and `checkServerIdentity` (an option, and the exported one) that checks them. |
 | `dns.ts`, `dgram.ts` | `dns` (`lookup`, `resolve4`/`6`, CNAME, MX, NS, SRV, TXT) by the node's DNS; `dgram` on the project's UDP ports (below). |
-| `hashes.ts` | `crypto.createHash`, `createHmac` and `hash` (md5, sha1, sha2, ripemd160), synchronous, by `@noble/hashes`. |
+| `hashes.ts` | `crypto.createHash`, `createHmac` and `hash` (md5, sha1, sha2, ripemd160), synchronous, by `@noble/hashes`; a Hash and an Hmac are Transform streams too. |
 | `child.ts` | `child_process` (below). |
-| `zlib.ts` | `zlib` by fflate: gzip, deflate and raw deflate, and unzip, synchronous, with callbacks and as streams; `crc32`; brotli named, and missing when called. |
-| `builtins.ts`, `util.ts`, `path.ts`, `buffer.ts` | The other core modules: `path`, `util` (`format`, `inspect`, `promisify`, `parseEnv`, `parseArgs`, …), `events`, `stream` (readable-stream), `os`, `url`, `assert`, `tty`, `readline`, `vm`, `async_hooks`, `perf_hooks`, `timers/promises`, `module`, `crypto` (random values and hashes), `Buffer` with `base64url`. |
+| `zlib.ts` | `zlib` by fflate: gzip (concatenated members too), deflate and raw deflate, and unzip, synchronous, with callbacks and as streams (their classes, and `flush()`); `crc32`; brotli named, and missing when called. |
+| `builtins.ts`, `util.ts`, `path.ts`, `buffer.ts` | The other core modules: `path`, `util` (`format`, `inspect`, `promisify`, `parseEnv`, `parseArgs`, …), `events`, `stream` (readable-stream), `os`, `url`, `assert`, `tty`, `readline`, `vm`, `async_hooks` (whose `AsyncLocalStorage` keeps its store for the synchronous part of `run()` alone: the browser has no async context to carry it past an `await`), `perf_hooks`, `timers/promises`, `module`, `crypto` (random values and hashes), `Buffer` with `base64url`. |
 
 Stacks print as Node's (`at f (file:line:col)`) whatever the engine wrote,
 without the runtime's own frames.
@@ -105,7 +105,10 @@ initializer's package, `create-NAME`, `@scope/create`, by npx), and
   the apex's). Private registries and git or `file:` dependencies
   do not install.
 - **The tree** is laid out as npm lays it out (each package as high as it
-  goes without another version in the way); a `package-lock.json`'s
+  goes without another version in the way, nor where it would hide the
+  copy a package below it uses); a peer that conflicts with what is there
+  is warned of (`ERESOLVE`, as npm's `--legacy-peer-deps`) and left out; a
+  `package-lock.json`'s
   versions are kept where they still satisfy, and one is written
   (lockfileVersion 3). Bins are links in `node_modules/.bin`
   (`Files.symlink`). Extraneous packages are not pruned.
@@ -133,13 +136,16 @@ is `node` without the IPC channel. The process asks `{ kind: 'child', op:
 'spawn', id, line, cwd, env }`, `{ op: 'stdin', id, bytes }` (or its
 end) and `{ op: 'kill', id }`, and hears `out` and `exit`; a child holds
 the loop until its `'close'`, and goes with the process. A command `sh`
-did not find (127) is spawn's `ENOENT`. `kill()` stops the child's node
+did not find (127, and sh's message for the program itself, nothing else)
+is spawn's `ENOENT`; another 127 keeps its status and output
+(`spawnSync` with `inherit` cannot tell). `kill()` stops the child's node
 (which a closed port alone leaves running, as a node's port's program
 does), its status a SIGTERM's.
 
 - A page program has one output: a child's stderr comes on its stdout.
 - What the program writes to `child.stdin` is the child's input, and
-  `end()` its end (its `sh -c` node passes it on to what it runs).
+  `end()` its end (its `sh -c` node passes it on, byte for byte, to what
+  it runs: a page program, a coreutils tool, rg).
 - `stdio` may name a stream, such as `process.stdout` itself (npm-run-all2
   does on a TTY): the child's output goes there.
 - **`spawnSync`, `execSync`, `execFileSync`:** the spawn carries a
@@ -156,7 +162,9 @@ does), its status a SIGTERM's.
 `sh -c LINE` (`System.shell`, `open_port`'s spawn, npm's scripts) starts a
 worker whose brush runs the line without its line editor, dispatching
 commands as the terminal's shell does: pipes, `||`, `;`, variables,
-redirections; node commands in that worker, page programs, coreutils.
+redirections; node commands in that worker, page programs, coreutils. A
+tool with neither a file nor a pipe reads the node's input, as on a
+real machine: an open-ended `System.shell("sort")` waits for its end.
 `sh.ts`'s `commands()` remains only for the Node harness (no page).
 `System.shell("true")` takes some 70–220 ms, mostly the worker's start
 (it builds its tree from the boot tars the exec frame's worker has).
@@ -244,10 +252,14 @@ worker: what crosses to the apex's Tailscale worker is TLS.
   `ERR_TLS_CERT_ALTNAME_INVALID`, …; with `rejectUnauthorized: false` the
   reason is kept and the connection goes on), `alpnProtocol`,
   `getProtocol()` (TLSv1.2 or 1.3), `getCipher()`, and
-  `getPeerCertificate()`'s `raw` DER (not parsed: no subject, issuer or
-  dates yet).
+  `getPeerCertificate()`: its `raw` DER, `subject`, `issuer` and
+  `subjectaltname` (not its dates, fingerprints or serial).
+- `checkServerIdentity`, the option and the exported one (Node's rules),
+  once rustls has authorized the certificate; a connection that closes
+  before the handshake is `ECONNRESET`, as Node's. Not over the tailnet's
+  `https.request` yet (`net.ts`'s own TLS).
 - Not yet: `tls.createServer`, sessions and resumption, `rootCertificates`'
-  PEMs, a certificate's fields.
+  PEMs, a certificate's dates.
 
 ### fetch (`fetch.ts`)
 
@@ -257,7 +269,10 @@ own `http` and `https`, not the browser's `fetch`. So
 server (which the browser's cannot), and HTTPS goes as `https.request`
 does: through the tailnet with the process's own TLS, else by the exec
 frame's `fetch()` (CORS's rules). Redirects are followed as fetch's, gzip
-and deflate answers decompressed; it holds the loop from its call until
+and deflate answers decompressed. All of the caller's headers are sent
+(`Cookie`, `Origin`, `Accept-Encoding`, …: the browser's `Request` would
+drop them), and an abort rejects, or errors the body, with the signal's
+reason. It holds the loop from its call until
 its body is read to its end, cancelled, or a body method (`text()`, …) has
 settled (the browser's settle a task or more after the last bytes). `data:` and `blob:` URLs, and a worker thread's `fetch`, are
 the browser's.
@@ -283,7 +298,9 @@ of reach without it:
   the machine's own address goes to a process's port or a node's, or to
   the node's DNS on 53, from 127.0.0.1; to another host, through the
   tailnet (`tailnet.ts`'s `udp`, one route per process: its answers come
-  back to the port they were sent from); dropped without it.
+  back to the port they were sent from); dropped without it. A send
+  without a port on a socket not (or not yet) connected is
+  `ERR_SOCKET_BAD_PORT`, as Node's.
 
 What files.js reports changed (every 200 ms at most) the exec frame's
 worker passes on
@@ -380,6 +397,7 @@ Codex's too (Rust); opencode needs Bun.
 4. A REPL (`node` alone); a page program's own stderr (a third
    stream); a test of a resize and of a TUI (Ink).
 5. `fs.watch` in a worker thread (only a process hears the changes).
-6. TLS's rest: `getPeerCertificate()`'s fields (an X.509 parser), session
+6. TLS's rest: a certificate's dates and fingerprints, the tailnet's
+   `https.request` checking `checkServerIdentity`, session
    resumption, `tls.createServer`; tls.wasm compiled once by the exec
    frame (as `beam.wasm` is) rather than once per process.

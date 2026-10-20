@@ -318,7 +318,9 @@ it reads requests with a body (Content-Length or chunked) and answers each
 with `fetch()`: the browser does TLS, checks the certificate, follows
 redirects, decompresses, and leaves out request headers it sets itself
 (Host, User-Agent, Cookie, Accept-Encoding) and response headers the site
-does not expose; the answer comes back chunked, as it arrives, and the
+does not expose; the answer comes back chunked, as it arrives (one to
+HEAD, a 204 and a 304 with the site's Content-Length and no body; a
+status without its text, as HTTP/2 answers, with its standard reason), and the
 connection closes after it. A site without CORS headers fails the fetch,
 answered 502 with why. Without `https`, the node has no HTTPS (its `ssl`
 does TLS itself, over sockets that reach no other host).
