@@ -172,4 +172,14 @@ describe('npm install', () => {
       'node_modules/p2-x': '1.0.0',
     });
   });
+
+  test("an alias's bins link into its folder", async () => {
+    const { fs, links } = registry([
+      { name: 'p3-typescript', version: '5.0.0', bin: { tsc: 'bin/tsc' } },
+    ]);
+    await npm(fs, { dependencies: { 'p3-ts5': 'npm:p3-typescript@^5' } }, 'install');
+    expect(Object.fromEntries(links)).toEqual({
+      '/p/node_modules/.bin/tsc': '../p3-ts5/bin/tsc',
+    });
+  });
 });

@@ -431,6 +431,11 @@ async function projectRoot(fs: Files, cwd: string): Promise<string | null> {
   }
 }
 
+// Where a package's folder (its name, or an alias's) starts in its
+// location.
+const folderAt = (location: string) =>
+  location.lastIndexOf('node_modules/') + 'node_modules/'.length;
+
 // Packages in batches of `size` to unpack together, a level of nesting at
 // a time: unpacking empties a package's directory first, which would take
 // a package nested in it unpacked beside it.
@@ -508,7 +513,7 @@ async function install(
   for (const p of placed) {
     const standIn = STAND_INS[p.manifest.name];
     if (!standIn) continue;
-    const dir = `${root}/${p.location.slice(0, p.location.length - p.manifest.name.length)}${standIn.binding}`;
+    const dir = `${root}/${p.location.slice(0, folderAt(p.location))}${standIn.binding}`;
     await fs.mkdir(dir);
     await fs.write(
       `${dir}/package.json`,
@@ -522,12 +527,13 @@ async function install(
   // Bins beside each package (node_modules/.bin), as links to its file.
   for (const p of placed) {
     const json = jsons.get(p.location);
-    const parent = `${root}/${p.location.slice(0, p.location.length - p.manifest.name.length - 1)}`;
+    const at = folderAt(p.location);
+    const parent = `${root}/${p.location.slice(0, at - 1)}`;
     for (const [bin, file] of Object.entries(bins(p.manifest.name, json?.bin ?? p.manifest.bin))) {
       const link = `${parent}/.bin/${bin}`;
       await fs.mkdir(`${parent}/.bin`);
       await fs.unlink(link).catch(() => {});
-      await fs.symlink(`../${p.manifest.name}/${file.replace(/^\.\//, '')}`, link);
+      await fs.symlink(`../${p.location.slice(at)}/${file.replace(/^\.\//, '')}`, link);
     }
   }
   if (scripts.length)
