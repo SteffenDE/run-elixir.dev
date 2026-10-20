@@ -287,20 +287,22 @@ export function* entries(tar: Uint8Array): Generator<TarEntry> {
     const type = String.fromCharCode(tar[at + 156] || 48);
     const body = at + 512;
     if (type === 'L') longName = text(body, size);
-    else if (type === 'x')
-      longName = paxPath(new TextDecoder().decode(tar.subarray(body, body + size)));
+    else if (type === 'x') longName = paxPath(tar.subarray(body, body + size));
     else if (type !== 'g') yield { name, type, body: tar.slice(body, body + size), mtime };
     at = body + Math.ceil(size / 512) * 512;
   }
 }
 
-// A pax header's path ("LENGTH path=VALUE\n" records), or null.
-function paxPath(records: string): string | null {
+// A pax header's path ("LENGTH path=VALUE\n" records, LENGTH in bytes), or
+// null.
+function paxPath(records: Uint8Array): string | null {
+  const decoder = new TextDecoder();
   for (let at = 0; at < records.length;) {
-    const space = records.indexOf(' ', at);
-    const length = parseInt(records.slice(at, space), 10);
+    const space = records.indexOf(32, at);
+    if (space < 0) break;
+    const length = parseInt(decoder.decode(records.subarray(at, space)), 10);
     if (!(length > 0)) break;
-    const record = records.slice(space + 1, at + length - 1);
+    const record = decoder.decode(records.subarray(space + 1, at + length - 1));
     if (record.startsWith('path=')) return record.slice(5);
     at += length;
   }
