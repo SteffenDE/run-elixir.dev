@@ -11,6 +11,7 @@ import type { ChildProcesses } from './child';
 import type { Net } from './net';
 import { createDns } from './dns';
 import { createReadline } from './readline';
+import { signals } from './signals';
 import { createTls } from './tls';
 import { createZlib } from './zlib';
 import { createUtil, inspect, isDeepStrictEqual, types } from './util';
@@ -702,23 +703,7 @@ const querystring = (() => {
 })();
 
 const osConstants = {
-  signals: {
-    SIGHUP: 1,
-    SIGINT: 2,
-    SIGQUIT: 3,
-    SIGKILL: 9,
-    SIGUSR1: 10,
-    SIGSEGV: 11,
-    SIGUSR2: 12,
-    SIGPIPE: 13,
-    SIGALRM: 14,
-    SIGTERM: 15,
-    SIGCHLD: 17,
-    SIGCONT: 18,
-    SIGSTOP: 19,
-    SIGTSTP: 20,
-    SIGWINCH: 28,
-  },
+  signals,
   errno: { ENOENT: 2, EACCES: 13, EEXIST: 17, ENOTDIR: 20, EISDIR: 21, EINVAL: 22, ENOTEMPTY: 39 },
   priority: { PRIORITY_LOW: 19, PRIORITY_NORMAL: 0, PRIORITY_HIGH: -14 },
 };

@@ -91,6 +91,21 @@ describe('child_process', () => {
     expect(spawns().map(({ cwd }) => cwd)).toEqual(Array(5).fill('/work'));
   });
 
+  test.each([
+    ['SIGKILL', 'SIGKILL'],
+    ['SIGINT', 'SIGINT'],
+    [9, 'SIGKILL'],
+    [undefined, 'SIGTERM'],
+  ])('a child killed with %s says it ended by %s', async (sent, said) => {
+    const { module, answer } = children('', 143);
+    const child = module.spawn('sleep', ['10']);
+    const exit = new Promise((resolve) => child.on('exit', (...args) => resolve(args)));
+    child.kill(sent);
+    answer();
+    expect(await exit).toEqual([null, said]);
+    expect(child.signalCode).toBe(said);
+  });
+
   test("a child's timeout and abort signal hold nothing once it has exited", async () => {
     vi.useFakeTimers();
     try {

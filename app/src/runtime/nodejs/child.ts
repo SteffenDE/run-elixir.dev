@@ -13,6 +13,7 @@
 import { EventEmitter } from 'events';
 import * as streams from 'readable-stream';
 import { Buffer } from './buffer';
+import { signalName } from './signals';
 
 const { Readable, Writable } = streams as typeof import('node:stream');
 
@@ -104,6 +105,9 @@ export function createChildProcess(
     // The start of its output (notFound).
     declare said: string;
     declare unwatch: () => void;
+    // The signal kill() sent, which it says it ended by (the exec frame
+    // ends a child the same way, whichever).
+    declare killedBy: string;
 
     constructor(file: string, args: string[], options: SpawnOptions) {
       super();
@@ -200,7 +204,7 @@ export function createChildProcess(
         release();
         return;
       }
-      const signal = this.killed && code >= 128 ? 'SIGTERM' : null;
+      const signal = this.killed && code >= 128 ? this.killedBy : null;
       this.exitCode = signal ? null : code;
       this.signalCode = signal;
       this.stdout?.push(null);
@@ -219,6 +223,7 @@ export function createChildProcess(
     kill(signal: string | number = 'SIGTERM') {
       if (this.exitCode !== null || this.signalCode !== null) return false;
       this.killed = true;
+      this.killedBy = signalName(signal);
       post({ kind: 'child', op: 'kill', id: this.id, signal });
       return true;
     }
