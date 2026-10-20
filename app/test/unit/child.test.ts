@@ -1,0 +1,63 @@
+import { describe, expect, test } from 'vitest';
+import { createChildProcess } from '../../src/runtime/nodejs/child';
+
+type Spawn = { id: number; shared?: SharedArrayBuffer };
+
+// node:child_process with an exec frame that answers each spawn with
+// `output` and `code`: at once to a synchronous one, else when asked.
+function children(output: string, code: number) {
+  const spawned: Spawn[] = [];
+  const bytes = new TextEncoder().encode(output);
+  const post = (message: unknown) => {
+    const m = message as Spawn & { op: string };
+    if (m.op !== 'spawn') return;
+    spawned.push(m);
+    if (!m.shared) return;
+    const header = new Int32Array(m.shared, 0, 3);
+    new Uint8Array(m.shared, 12).set(bytes);
+    Atomics.store(header, 1, code);
+    Atomics.store(header, 2, bytes.length);
+    Atomics.store(header, 0, 1);
+  };
+  const { module, receive } = createChildProcess(post, () => () => {}, {
+    cwd: () => '/',
+    env: {},
+    write: () => {},
+  });
+  const answer = () => {
+    for (const { id } of spawned.splice(0)) {
+      receive({ kind: 'child', op: 'out', id, bytes });
+      receive({ kind: 'child', op: 'exit', id, code });
+    }
+  };
+  return { module, answer };
+}
+
+type Done = (error: (Error & { code?: unknown }) | null, stdout: unknown) => void;
+
+describe('child_process', () => {
+  test('a program that exits 127 is not one that was not found', async () => {
+    const { module, answer } = children('error: command not found: eslint\n', 127);
+    const done = new Promise<Parameters<Done>>((resolve) =>
+      module.execFile('npm', ['run', 'lint'], ((...args) => resolve(args)) as Done),
+    );
+    answer();
+    const [error, stdout] = await done;
+    expect(error?.code).toBe(127);
+    expect(stdout).toBe('error: command not found: eslint\n');
+    const result = module.spawnSync('npm', ['run', 'lint']);
+    expect(result.status).toBe(127);
+    expect(result.error).toBeUndefined();
+  });
+
+  test("a program sh did not find is spawn's ENOENT", async () => {
+    const { module, answer } = children('error: command not found: nothere\n', 127);
+    const done = new Promise<Parameters<Done>>((resolve) =>
+      module.execFile('nothere', ((...args) => resolve(args)) as Done),
+    );
+    answer();
+    const [error] = await done;
+    expect(error?.code).toBe('ENOENT');
+    expect(module.spawnSync('nothere').error).toMatchObject({ code: 'ENOENT' });
+  });
+});

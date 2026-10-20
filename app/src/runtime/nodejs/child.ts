@@ -52,6 +52,17 @@ const encoded = (bytes: Uint8Array, encoding?: string) => {
   return encoding && encoding !== 'buffer' ? buffer.toString(encoding as BufferEncoding) : buffer;
 };
 
+// Whether a child's output is sh saying its program is not there
+// (brush's error; the Node harness's sh's), not the program's own 127.
+const notFound = (output: string, file: string) => {
+  // oxlint-disable-next-line no-control-regex -- its colors, if any.
+  const said = output.replace(/\x1b\[[0-9;]*m/g, '').trim();
+  return (
+    said === `error: command not found: ${file}` ||
+    said === `sh: ${file}: not found in the playground`
+  );
+};
+
 export function createChildProcess(
   post: (message: unknown) => void,
   hold: Hold,
@@ -82,6 +93,8 @@ export function createChildProcess(
     // fd, 'inherit', process.stdout given as itself) or a stream's.
     declare sink: ((bytes: Uint8Array) => void) | null;
     declare connected: boolean;
+    // The start of its output (notFound).
+    declare said: string;
 
     constructor(file: string, args: string[], options: SpawnOptions) {
       super();
@@ -91,6 +104,7 @@ export function createChildProcess(
       this.signalCode = null;
       this.killed = false;
       this.connected = false;
+      this.said = '';
       this.spawnfile = file;
       this.spawnargs = [file, ...args];
       const stdio = Array.isArray(options.stdio)
@@ -142,6 +156,7 @@ export function createChildProcess(
 
     // The child's output.
     output(bytes: Uint8Array) {
+      if (this.said.length < 256) this.said += new TextDecoder().decode(bytes);
       if (this.sink) this.sink(bytes);
       else this.stdout?.push(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.length));
     }
@@ -154,7 +169,7 @@ export function createChildProcess(
         this.release = null;
       };
       // A command sh did not find: spawn's ENOENT, as Node says it.
-      if (code === 127 && !this.shell) {
+      if (code === 127 && !this.shell && notFound(this.said, this.spawnfile)) {
         const error = Object.assign(new Error(`spawn ${this.spawnfile} ENOENT`), {
           errno: -2,
           code: 'ENOENT',
@@ -329,7 +344,8 @@ export function createChildProcess(
     }
     const status = Atomics.load(header, 1);
     const length = Atomics.load(header, 2);
-    const out = encoded(new Uint8Array(shared, 12, Math.max(0, length)).slice(), opts.encoding);
+    const bytes = new Uint8Array(shared, 12, Math.max(0, length)).slice();
+    const out = encoded(bytes, opts.encoding);
     const none = encoded(new Uint8Array(0), opts.encoding);
     const result: SyncResult = {
       pid,
@@ -351,7 +367,7 @@ export function createChildProcess(
         errno: -110,
         syscall: `spawnSync ${file}`,
       });
-    else if (status === 127 && !opts.shell) {
+    else if (status === 127 && !opts.shell && notFound(new TextDecoder().decode(bytes), file)) {
       result.status = null;
       result.error = Object.assign(new Error(`spawnSync ${file} ENOENT`), {
         code: 'ENOENT',
