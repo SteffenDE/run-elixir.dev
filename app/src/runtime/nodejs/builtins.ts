@@ -497,24 +497,65 @@ function http2Constants(): Record<string, unknown> {
   });
 }
 
-// events.on: an async iterator of an event's arguments.
-function on(emitter: EventEmitter, event: string) {
+// events.on: an async iterator of an event's arguments, until it is
+// returned from, an 'error' (which it throws, after the events before it)
+// or its signal's abort.
+function on(emitter: EventEmitter, event: string, options: { signal?: AbortSignal } = {}) {
+  const { signal } = options;
+  const aborted = () =>
+    Object.assign(new Error('The operation was aborted'), {
+      name: 'AbortError',
+      code: 'ABORT_ERR',
+      cause: signal?.reason,
+    });
+  if (signal?.aborted) throw aborted();
   const queue: unknown[][] = [];
-  const waiting: ((value: IteratorResult<unknown[]>) => void)[] = [];
-  emitter.on(event, (...args: unknown[]) => {
+  const waiting: {
+    resolve: (value: IteratorResult<unknown[]>) => void;
+    reject: (error: unknown) => void;
+  }[] = [];
+  let error: unknown = null;
+  let finished = false;
+  const listener = (...args: unknown[]) => {
     const next = waiting.shift();
-    if (next) next({ value: args, done: false });
+    if (next) next.resolve({ value: args, done: false });
     else queue.push(args);
-  });
+  };
+  const close = () => {
+    finished = true;
+    emitter.off(event, listener);
+    if (event !== 'error') emitter.off('error', fail);
+    signal?.removeEventListener('abort', abort);
+    for (const next of waiting.splice(0)) next.resolve({ value: undefined, done: true });
+  };
+  const fail = (e: unknown) => {
+    const next = waiting.shift();
+    if (next) next.reject(e);
+    else error = e;
+    close();
+  };
+  const abort = () => fail(aborted());
+  emitter.on(event, listener);
+  if (event !== 'error') emitter.on('error', fail);
+  signal?.addEventListener('abort', abort, { once: true });
   return {
     [Symbol.asyncIterator]() {
       return this;
     },
-    next: () =>
-      queue.length
-        ? Promise.resolve({ value: queue.shift()!, done: false })
-        : new Promise<IteratorResult<unknown[]>>((resolve) => waiting.push(resolve)),
-    return: () => Promise.resolve({ value: undefined, done: true }),
+    next: (): Promise<IteratorResult<unknown[]>> => {
+      if (queue.length) return Promise.resolve({ value: queue.shift()!, done: false });
+      if (error) {
+        const rejected = Promise.reject(error);
+        error = null;
+        return rejected;
+      }
+      if (finished) return Promise.resolve({ value: undefined, done: true });
+      return new Promise((resolve, reject) => waiting.push({ resolve, reject }));
+    },
+    return: () => {
+      close();
+      return Promise.resolve({ value: undefined, done: true });
+    },
   };
 }
 

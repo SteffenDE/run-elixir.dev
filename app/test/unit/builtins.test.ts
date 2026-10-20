@@ -1,6 +1,15 @@
 import { EventEmitter } from 'node:events';
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import { createBuiltins } from '../../src/runtime/nodejs/builtins';
+
+// events as the browser bundle has it: the events package, not Node's.
+vi.mock('node:events', async () => {
+  // @ts-expect-error -- the events package has no types of its own.
+  const { default: events } = (await import('events/events.js')) as {
+    default: typeof EventEmitter & { once: unknown };
+  };
+  return { default: events, EventEmitter: events, once: events.once };
+});
 
 // The builtin table on fakes: a process whose stderr goes nowhere, and
 // the host's timers.
@@ -187,6 +196,48 @@ describe('assert', () => {
       generatedMessage: false,
     });
     expect(new AssertionError({ actual: 1, expected: 2, operator: 'op' }).message).toBe('1 op 2');
+  });
+});
+
+describe('events.on', () => {
+  type Events = {
+    on(
+      emitter: EventEmitter,
+      event: string,
+      options?: { signal?: AbortSignal },
+    ): AsyncIterableIterator<unknown[]>;
+  };
+  const on = (...args: Parameters<Events['on']>) => (builtins()('events') as Events).on(...args);
+
+  test('leaving the loop removes its listeners', async () => {
+    const emitter = new EventEmitter();
+    queueMicrotask(() => emitter.emit('tick', 1));
+    for await (const [value] of on(emitter, 'tick')) {
+      expect(value).toBe(1);
+      break;
+    }
+    expect([emitter.listenerCount('tick'), emitter.listenerCount('error')]).toEqual([0, 0]);
+  });
+
+  test("an 'error' rejects it, after what came before", async () => {
+    const emitter = new EventEmitter();
+    const iterator = on(emitter, 'tick');
+    emitter.emit('tick', 1);
+    emitter.emit('error', new Error('boom'));
+    expect(await iterator.next()).toEqual({ value: [1], done: false });
+    await expect(iterator.next()).rejects.toThrow('boom');
+    expect(await iterator.next()).toEqual({ value: undefined, done: true });
+    expect(emitter.listenerCount('tick')).toBe(0);
+  });
+
+  test('its signal aborts it', async () => {
+    const emitter = new EventEmitter();
+    const controller = new AbortController();
+    const iterator = on(emitter, 'tick', { signal: controller.signal });
+    const next = iterator.next();
+    controller.abort();
+    await expect(next).rejects.toMatchObject({ name: 'AbortError' });
+    expect(emitter.listenerCount('tick')).toBe(0);
   });
 });
 
