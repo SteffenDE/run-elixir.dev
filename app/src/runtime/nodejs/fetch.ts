@@ -105,9 +105,10 @@ export function createFetch(
         if (redirect === 'error') throw failed(new Error('unexpected redirect'));
         if (hops >= 20) throw failed(new Error('redirect count exceeded'));
         const next = new URL(location, url);
-        // 303, and 301/302 for a POST, go on as a GET without its body.
+        // 303 (but for a HEAD), and 301/302 for a POST, go on as a GET
+        // without its body.
         if (
-          res.statusCode === 303 ||
+          (res.statusCode === 303 && method !== 'GET' && method !== 'HEAD') ||
           ((res.statusCode === 301 || res.statusCode === 302) && method === 'POST')
         ) {
           method = 'GET';

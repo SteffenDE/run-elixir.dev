@@ -67,3 +67,20 @@ describe('a request', () => {
     expect(sent).toMatch(/^content-type: application\/x-www-form-urlencoded/m);
   });
 });
+
+describe('a redirect', () => {
+  test('by 303 keeps a HEAD a HEAD', async () => {
+    const lines: string[] = [];
+    const fetch = fetcher((socket, head) => {
+      lines.push(head.split('\r\n')[0]);
+      socket.push(
+        lines.length === 1
+          ? 'HTTP/1.1 303 See Other\r\nLocation: /b\r\nContent-Length: 0\r\n\r\n'
+          : 'HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n',
+      );
+    });
+    const res = await fetch('http://localhost:1/a', { method: 'HEAD' });
+    expect(res.status).toBe(200);
+    expect(lines).toEqual(['HEAD /a HTTP/1.1', 'HEAD /b HTTP/1.1']);
+  });
+});
