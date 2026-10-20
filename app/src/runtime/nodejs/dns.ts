@@ -205,14 +205,18 @@ export function createDns(query: Query | null) {
       );
     };
   return {
-    lookup(name: string, options?: Options | Done, done?: Done) {
-      if (typeof options === 'function') [done, options] = [options, undefined];
-      lookup(name, options).then(
-        (found) =>
-          Array.isArray(found) ? done?.(null, found) : done?.(null, found.address, found.family),
-        (error) => done?.(error),
-      );
-    },
+    // Promisified as Node's: { address, family }, or all of them.
+    lookup: Object.assign(
+      (name: string, options?: Options | Done, done?: Done) => {
+        if (typeof options === 'function') [done, options] = [options, undefined];
+        lookup(name, options).then(
+          (found) =>
+            Array.isArray(found) ? done?.(null, found) : done?.(null, found.address, found.family),
+          (error) => done?.(error),
+        );
+      },
+      { [Symbol.for('nodejs.util.promisify.custom')]: lookup },
+    ),
     resolve: callback(promises.resolve as never),
     resolve4: callback(resolve4),
     resolve6: callback(resolve6),
