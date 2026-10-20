@@ -116,6 +116,30 @@ describe('a server', () => {
     expect(sent()).toContain('hi /b');
     expect(sent()).toMatch(/<end>$/);
   });
+
+  test('closes a request and its response still answered when the client goes', async () => {
+    const { http } = createHttp({ Server: EventEmitter } as never);
+    const heard: string[] = [];
+    let answer: { write(text: string): void; end(): void; destroyed: boolean } | undefined;
+    const server = new http.Server((req, res) => {
+      req.on('close', () => heard.push('req close'));
+      res.on('close', () => heard.push('res close'));
+      res.write('data: x\n\n');
+      answer = res;
+    });
+    const { socket } = served();
+    server.emit('connection', socket);
+    socket.push('GET /events HTTP/1.1\r\nHost: x\r\n\r\n');
+    await later();
+    socket.destroy();
+    await later();
+    expect(heard).toEqual(['req close', 'res close']);
+    expect(answer!.destroyed).toBe(true);
+    // Written after, it goes nowhere.
+    answer!.write('data: y\n\n');
+    answer!.end();
+    await later();
+  });
 });
 
 test("an upgrade's connection is its owner's: its error is not the response's", async () => {

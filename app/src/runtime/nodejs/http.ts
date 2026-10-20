@@ -687,6 +687,7 @@ export function createHttp(net: Net) {
     serve(socket: Socket) {
       let buffer: Buffer = Buffer.alloc(0);
       let request: IncomingMessage | null = null;
+      let response: ServerResponse | null = null;
       let body: Body | null = null;
       let upgraded = false;
       const state = socket as Socket & { busy?: boolean };
@@ -730,6 +731,7 @@ export function createHttp(net: Net) {
           request = req;
           body = new Body(req, req.headers);
           const res = new ServerResponse(req, keepAlive);
+          response = res;
           state.busy = true;
           res.on('finish', () => {
             state.busy = false;
@@ -762,6 +764,12 @@ export function createHttp(net: Net) {
       });
       socket.on('close', () => {
         if (request && !request.complete) request.emit('aborted');
+        // A request still answered closes, and its response, as Node's
+        // (what is written to it after goes nowhere).
+        if (request && response && !response.writableFinished) {
+          request.destroy();
+          response.destroy();
+        }
       });
       socket.on('error', (error: Error) => {
         if (this.listenerCount('clientError')) this.emit('clientError', error, socket);
