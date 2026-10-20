@@ -1,5 +1,8 @@
-import { describe, expect, test } from 'vitest';
-import { unpackBatches } from '../../src/project/lib/programs/npm';
+import { gzipSync } from 'node:zlib';
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import { npmProgram, unpackBatches } from '../../src/project/lib/programs/npm';
+
+afterEach(() => vi.unstubAllGlobals());
 
 const at = (...locations: string[]) => locations.map((location) => ({ location }));
 const names = (batches: { location: string }[][]) =>
@@ -31,5 +34,119 @@ describe('unpackBatches', () => {
   test('a level goes in batches of the size', () => {
     const batches = unpackBatches(at('node_modules/a', 'node_modules/b', 'node_modules/c'), 2);
     expect(names(batches)).toEqual([['node_modules/a', 'node_modules/b'], ['node_modules/c']]);
+  });
+});
+
+// npm install against packages a stubbed registry serves (each test's
+// names its own: the registry's metadata is kept per page), into files
+// kept in memory.
+interface Pkg {
+  name: string;
+  version: string;
+  dependencies?: Record<string, string>;
+  peerDependencies?: Record<string, string>;
+  bin?: Record<string, string>;
+}
+
+function tarOf(files: [string, string][]): Uint8Array<ArrayBuffer> {
+  const blocks: Buffer[] = [];
+  for (const [name, text] of files) {
+    const header = Buffer.alloc(512);
+    const body = Buffer.from(text);
+    header.write(name, 0);
+    header.write(`${body.length.toString(8).padStart(11, '0')}\0`, 124);
+    header.write('0', 156);
+    blocks.push(header, body, Buffer.alloc((512 - (body.length % 512)) % 512));
+  }
+  return new Uint8Array(gzipSync(Buffer.concat([...blocks, Buffer.alloc(1024)])));
+}
+
+function registry(pkgs: Pkg[]) {
+  const docs: Record<string, { 'dist-tags': Record<string, string>; versions: object }> = {};
+  const tars: Record<string, Uint8Array<ArrayBuffer>> = {};
+  for (const p of pkgs) {
+    const url = `https://t/${p.name}-${p.version}.tgz`;
+    const doc = (docs[p.name] ??= { 'dist-tags': {}, versions: {} });
+    doc['dist-tags'].latest = p.version;
+    Object.assign(doc.versions, { [p.version]: { ...p, dist: { tarball: url } } });
+    const files: [string, string][] = [['package/package.json', JSON.stringify(p)]];
+    for (const file of Object.values(p.bin ?? {})) files.push([`package/${file}`, '']);
+    tars[url] = tarOf(files);
+  }
+  vi.stubGlobal('caches', { open: () => Promise.reject(new Error('none')) });
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (!url.startsWith('https://registry.npmjs.org/')) return new Response(tars[url]);
+    const doc = docs[decodeURIComponent(url.slice(27))];
+    return doc ? new Response(JSON.stringify(doc)) : new Response('', { status: 404 });
+  });
+  const files = new Map<string, Uint8Array>();
+  const links = new Map<string, string>();
+  const dirs = new Set<string>(['/p']);
+  const fs = {
+    read: async (path: string) => {
+      const file = files.get(path);
+      if (!file) throw new Error(`ENOENT ${path}`);
+      return file;
+    },
+    write: async (path: string, data: string | Uint8Array) =>
+      void files.set(path, typeof data === 'string' ? new TextEncoder().encode(data) : data),
+    stat: async (path: string) => (files.has(path) ? 'file' : dirs.has(path) ? 'dir' : null),
+    mkdir: async (path: string) => void dirs.add(path),
+    remove: async (path: string) => {
+      for (const key of [...files.keys()])
+        if (key === path || key.startsWith(`${path}/`)) files.delete(key);
+    },
+    unlink: async (path: string) => void links.delete(path),
+    symlink: async (target: string, path: string) => void links.set(path, target),
+  };
+  return { fs, links };
+}
+
+type Fs = ReturnType<typeof registry>['fs'];
+
+async function npm(fs: Fs, pkg: object, ...args: string[]) {
+  await fs.write('/p/package.json', JSON.stringify(pkg));
+  let out = '';
+  const code = await new Promise<number>((resolve) => {
+    const process = {
+      write: (text: string | Uint8Array) =>
+        (out += typeof text === 'string' ? text : new TextDecoder().decode(text)),
+      exit: (status = 0) => resolve(status),
+      onkill: null,
+    };
+    void npmProgram(() => ({}))(process, { args, cwd: '/p', env: {}, fs } as never);
+  });
+  return { out, code };
+}
+
+// The lock's packages: location → version (and dev).
+async function installed(fs: Fs) {
+  const lock = JSON.parse(new TextDecoder().decode(await fs.read('/p/package-lock.json')));
+  const packages = lock.packages as Record<string, { version: string; dev?: boolean }>;
+  return Object.fromEntries(
+    Object.entries(packages)
+      .filter(([location]) => location)
+      .map(([location, p]) => [location, `${p.version}${p.dev ? ' dev' : ''}`]),
+  );
+}
+
+describe('npm install', () => {
+  test("a peer that conflicts with the project's dependency leaves it, with a warning", async () => {
+    const { fs } = registry([
+      { name: 'p1-react', version: '17.0.0' },
+      { name: 'p1-react', version: '18.0.0' },
+      { name: 'p1-lib', version: '1.0.0', peerDependencies: { 'p1-react': '^18' } },
+    ]);
+    const { out, code } = await npm(
+      fs,
+      { dependencies: { 'p1-react': '^17.0.0', 'p1-lib': '1.0.0' } },
+      'install',
+    );
+    expect(code).toBe(0);
+    expect(out).toContain('ERESOLVE');
+    expect(await installed(fs)).toEqual({
+      'node_modules/p1-lib': '1.0.0',
+      'node_modules/p1-react': '17.0.0',
+    });
   });
 });

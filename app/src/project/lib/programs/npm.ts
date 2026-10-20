@@ -191,6 +191,8 @@ interface Want {
   spec: string;
   dev: boolean;
   optional: boolean;
+  // The package (name@version) it is a peer of.
+  peerOf?: string;
 }
 
 // The tree for a package.json, with what a lock had where it still fits.
@@ -202,9 +204,10 @@ async function resolveTree(pkg: PackageJson, lock: Lock | null, warn: (text: str
     deps: Record<string, string> | undefined,
     dev: boolean,
     optional: boolean,
+    peerOf?: string,
   ) => {
     for (const [name, spec] of Object.entries(deps ?? {}))
-      queue.push({ from, name, spec, dev, optional });
+      queue.push({ from, name, spec, dev, optional, peerOf });
   };
   want('', pkg.dependencies, false, false);
   want('', pkg.devDependencies, true, false);
@@ -254,6 +257,18 @@ async function resolveTree(pkg: PackageJson, lock: Lock | null, warn: (text: str
         found.optional &&= w.optional;
         continue;
       }
+      // Another version in the wanting package's own node_modules, which
+      // was wanted there first: it stays (a peer's want warned of, as npm
+      // --legacy-peer-deps would, not npm's ERESOLVE error).
+      if (blocked === 0) {
+        const there = tree.get(path[0])!.manifest;
+        const wanting = tree.get(w.from)?.manifest;
+        if (!w.optional)
+          warn(
+            `npm warn ERESOLVE ${w.peerOf ?? (wanting ? `${wanting.name}@${wanting.version}` : 'the project')} wants ${w.name}@${w.spec}${w.peerOf ? ' as a peer' : ''}; ${there.name}@${there.version} kept\n`,
+          );
+        continue;
+      }
       const location = path[Math.max(0, blocked - 1)] ?? path[path.length - 1];
       const locked = lock?.packages?.[location];
       const manifest =
@@ -288,7 +303,7 @@ async function resolveTree(pkg: PackageJson, lock: Lock | null, warn: (text: str
       );
       // A peer is wanted beside its package, from its parent.
       const parent = location.slice(0, location.lastIndexOf('node_modules/')).replace(/\/$/, '');
-      want(parent, peers, w.dev, w.optional);
+      want(parent, peers, w.dev, w.optional, `${manifest.name}@${manifest.version}`);
     }
   }
   return tree;
