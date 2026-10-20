@@ -25,7 +25,7 @@ import { createProcess, VERSION } from './process';
 import { createThreads, nodeMessageChannel, type ThreadStart } from './threads';
 import { inspect } from './util';
 import { createWasi } from './wasi';
-import { sharedClient } from '../wasi/shared';
+import { processLock, sharedClient } from '../wasi/shared';
 
 interface Start {
   kind: 'start';
@@ -154,8 +154,8 @@ const toTerminal = (message: (typeof early)[number]) => {
 
 async function run(start: Start) {
   const thread = start.thread ?? null;
-  const lock = start.lock ?? new SharedArrayBuffer(4);
-  const call = sharedClient(start.doorbell, start.channel, lock);
+  const lock = start.lock ?? processLock();
+  const call = sharedClient(start.doorbell, start.channel, lock, thread?.threadId ?? 0);
   const options = thread
     ? {
         eval: thread.code,

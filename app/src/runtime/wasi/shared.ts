@@ -18,23 +18,56 @@ export interface Shared {
   call: SharedCall;
 }
 
-// lock: a word every thread that shares the channel takes it with (a Node
-// process's worker threads, runtime/nodejs), one call at a time.
+// A process's lock (runtime/nodejs), which its worker threads share: its
+// word (0 when free, else its holder's thread id + 1), the last thread id
+// given, and each thread's parent and whether it has ended. A thread
+// stopped while it held the lock (Worker.terminate, which stops its threads
+// too) holds it no longer once its call is answered: whoever waits for it
+// takes it back.
+const THREADS = 1024;
+export const processLock = () => new SharedArrayBuffer(4 * (2 + 2 * THREADS));
+
+// A new thread of `parent`'s: its id.
+export function lockThread(lock: SharedArrayBuffer, parent: number): number {
+  const words = new Int32Array(lock);
+  const id = Atomics.add(words, 1, 1) + 1;
+  if (id < THREADS) Atomics.store(words, 2 + 2 * id, parent);
+  return id;
+}
+
+// Thread `id` has ended (and what it started, with it).
+export function lockEnded(lock: SharedArrayBuffer, id: number): void {
+  if (id < THREADS) Atomics.store(new Int32Array(lock), 3 + 2 * id, 1);
+}
+
+// lock: the process's, which `thread` takes for each call, one at a time.
 export function sharedClient(
   doorbell: SharedArrayBuffer,
   channel: SharedArrayBuffer,
   lock?: SharedArrayBuffer,
+  thread = 0,
 ): SharedCall {
   const call = unlocked(doorbell, channel);
   if (!lock) return call;
-  const word = new Int32Array(lock);
+  const words = new Int32Array(lock);
+  const control = new Int32Array(channel, 0, 2);
+  const ended = (id: number) => {
+    for (let at = id; at > 0 && at < THREADS; at = Atomics.load(words, 2 + 2 * at))
+      if (Atomics.load(words, 3 + 2 * at)) return true;
+    return false;
+  };
+  const me = thread + 1;
   return (request, bytes) => {
-    while (Atomics.compareExchange(word, 0, 0, 1) !== 0) Atomics.wait(word, 0, 1, 10);
+    for (let holder; (holder = Atomics.compareExchange(words, 0, 0, me)) !== 0;) {
+      if (ended(holder - 1) && Atomics.load(control, 0) !== 1)
+        Atomics.compareExchange(words, 0, holder, 0);
+      else Atomics.wait(words, 0, holder, 10);
+    }
     try {
       return call(request, bytes);
     } finally {
-      Atomics.store(word, 0, 0);
-      Atomics.notify(word, 0, 1);
+      Atomics.compareExchange(words, 0, me, 0);
+      Atomics.notify(words, 0, 1);
     }
   };
 }
@@ -60,7 +93,7 @@ function unlocked(doorbell: SharedArrayBuffer, channel: SharedArrayBuffer): Shar
     const total = Atomics.load(control, 1);
     const answer = JSON.parse(decoder.decode(data.slice(4, 4 + length)));
     const out = data.slice(4 + length, total);
-    Atomics.store(control, 0, 0);
+    Atomics.compareExchange(control, 0, 2, 0);
     return { answer, bytes: out };
   };
 }
