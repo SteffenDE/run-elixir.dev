@@ -1,5 +1,19 @@
+import { Duplex } from 'node:stream';
 import { describe, expect, test } from 'vitest';
-import { certificate, checkServerIdentity } from '../../src/runtime/nodejs/tls';
+import { certificate, checkServerIdentity, createTls } from '../../src/runtime/nodejs/tls';
+
+// A connection still connecting, whose writes are dropped.
+function connecting() {
+  return Object.assign(
+    new Duplex({
+      read() {},
+      write(_chunk, _encoding, callback) {
+        callback();
+      },
+    }),
+    { connecting: true },
+  );
+}
 
 // A certificate for example.com, *.test.example.com, 10.0.0.1, ::1 and
 // a@example.com (C=DE, O=Example, CN=example.com; self-signed).
@@ -56,5 +70,23 @@ describe('checkServerIdentity', () => {
     expect(checkServerIdentity('other.com', { subject: { CN: 'example.com' } })).toMatchObject({
       reason: "Host: other.com. is not cert's CN: example.com",
     });
+  });
+});
+
+describe('a connection closed before the handshake', () => {
+  test("is Node's ECONNRESET", async () => {
+    const tls = createTls({ module: { isIP: () => 0 } } as never, 'http://localhost/', {});
+    const raw = connecting();
+    const socket = tls.connect({ socket: raw as never, host: 'example.com' });
+    const error = new Promise<Error & { code?: string }>((resolve) => socket.on('error', resolve));
+    let ended = false;
+    socket.on('end', () => (ended = true));
+    raw.push(null);
+    raw.destroy();
+    expect(await error).toMatchObject({
+      code: 'ECONNRESET',
+      message: 'Client network socket disconnected before secure TLS connection was established',
+    });
+    expect(ended).toBe(false);
   });
 });

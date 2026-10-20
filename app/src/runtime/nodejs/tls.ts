@@ -509,10 +509,18 @@ export function createTls(net: Net, runtime: string, env: Record<string, string>
         if (!this.engine && !(this.plain && !this.connecting)) return void early.push(chunk);
         this.received(chunk);
       });
-      raw.on('end', () => this.push(null));
+      // The connection gone before the handshake was done: Node's error.
+      const lost = () => {
+        if (!this.connecting) return false;
+        const message =
+          'Client network socket disconnected before secure TLS connection was established';
+        this.destroy(Object.assign(new Error(message), { code: 'ECONNRESET', host }));
+        return true;
+      };
+      raw.on('end', () => lost() || this.push(null));
       // The connection closed: what it gave is read first, then the end,
       // then the close (destroying at once would drop what is buffered).
-      raw.on('close', () => closeAfterEnd(this));
+      raw.on('close', () => lost() || closeAfterEnd(this));
       raw.on('error', (error: Error) => this.destroy(error));
     }
 
