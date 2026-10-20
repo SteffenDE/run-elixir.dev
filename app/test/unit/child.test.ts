@@ -76,6 +76,21 @@ describe('child_process', () => {
     expect(await run({ encoding: 'hex' })).toBe('68690a');
   });
 
+  test('null or undefined arguments are none, before the options', async () => {
+    const { module, answer, posted } = children('hi\n', 0);
+    const spawns = () => posted.filter(({ op }) => op === 'spawn') as { cwd?: string }[];
+    const done = new Promise<Parameters<Done>>((resolve) =>
+      module.execFile('ls', null, { cwd: '/work' }, ((...args) => resolve(args)) as Done),
+    );
+    answer();
+    expect((await done)[1]).toBe('hi\n');
+    module.spawn('ls', undefined, { cwd: '/work' });
+    module.fork('script.js', null, { cwd: '/work' });
+    module.spawnSync('ls', null, { cwd: '/work' });
+    module.execFileSync('ls', null, { cwd: '/work' });
+    expect(spawns().map(({ cwd }) => cwd)).toEqual(Array(5).fill('/work'));
+  });
+
   test("a child's timeout and abort signal hold nothing once it has exited", async () => {
     vi.useFakeTimers();
     try {

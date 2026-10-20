@@ -41,6 +41,14 @@ const quote = (word: string) =>
 const lineOf = (file: string, args: string[], shell?: boolean | string) =>
   shell ? [file, ...args].join(' ') : [file, ...args].map((word) => quote(String(word))).join(' ');
 
+// A child's arguments and options, as Node takes them: (args, options),
+// (options), or (null, options).
+const withArgs = <O>(
+  args: string[] | O | null | undefined,
+  options?: O,
+): [string[], O | undefined] =>
+  args == null ? [[], options] : Array.isArray(args) ? [args, options] : [[], args as O];
+
 const toBytes = (data: string | Uint8Array | ArrayBufferView) =>
   typeof data === 'string'
     ? new TextEncoder().encode(data)
@@ -229,8 +237,8 @@ export function createChildProcess(
   }
 
   // spawn(command, args?, options?)
-  function spawn(file: string, args?: string[] | SpawnOptions, options?: SpawnOptions) {
-    if (!Array.isArray(args)) [options, args] = [args, []];
+  function spawn(file: string, args?: string[] | SpawnOptions | null, options?: SpawnOptions) {
+    [args, options] = withArgs(args, options);
     return new ChildProcess(file, args, options ?? {});
   }
 
@@ -272,11 +280,12 @@ export function createChildProcess(
 
   function execFile(
     file: string,
-    args?: string[] | SpawnOptions | Done,
+    args?: string[] | SpawnOptions | Done | null,
     options?: SpawnOptions | Done,
     callback?: Done,
   ) {
     if (typeof args === 'function') [callback, args, options] = [args, [], {}];
+    else if (args == null) args = [];
     else if (!Array.isArray(args)) [callback, options, args] = [options as Done, args, []];
     if (typeof options === 'function') [callback, options] = [options, {}];
     const opts = (options ?? {}) as SpawnOptions;
@@ -284,8 +293,8 @@ export function createChildProcess(
   }
 
   // A Node.js child, without the IPC channel.
-  function fork(module: string, args?: string[] | SpawnOptions, options?: SpawnOptions) {
-    if (!Array.isArray(args)) [options, args] = [args, []];
+  function fork(module: string, args?: string[] | SpawnOptions | null, options?: SpawnOptions) {
+    [args, options] = withArgs(args, options);
     return spawn('node', [module, ...args], { stdio: 'inherit', ...options });
   }
 
@@ -304,10 +313,10 @@ export function createChildProcess(
   // process waiting.
   function spawnSync(
     file: string,
-    args?: string[] | SyncOptions,
+    args?: string[] | SyncOptions | null,
     options?: SyncOptions,
   ): SyncResult {
-    if (!Array.isArray(args)) [options, args] = [args, []];
+    [args, options] = withArgs(args, options);
     const opts = options ?? {};
     // maxBuffer: Node's 1 MiB by default; Infinity, as much as 64 MiB.
     const room = Math.min(
@@ -404,8 +413,8 @@ export function createChildProcess(
     return checked(spawnSync(command, [], { ...options, shell: true }), command);
   }
 
-  function execFileSync(file: string, args?: string[] | SyncOptions, options?: SyncOptions) {
-    if (!Array.isArray(args)) [options, args] = [args, []];
+  function execFileSync(file: string, args?: string[] | SyncOptions | null, options?: SyncOptions) {
+    [args, options] = withArgs(args, options);
     return checked(spawnSync(file, args, options), [file, ...args].join(' '));
   }
 
