@@ -665,6 +665,9 @@ function createOs(env: Record<string, string>) {
   };
 }
 
+// The protocols whose URLs url.format writes with slashes.
+const slashed = new Set(['http:', 'https:', 'ftp:', 'gopher:', 'file:', 'ws:', 'wss:']);
+
 // resolve(path): an absolute path, as path.resolve makes it.
 function createUrl(resolve: (path: string) => string) {
   const fileURLToPath = (url: string | URL) => {
@@ -723,16 +726,63 @@ function createUrl(resolve: (path: string) => string) {
       };
     }
   };
+  // A URL with or without its auth, search and fragment; a string as the
+  // URL parser has it; a url object (url.parse's) as Node's legacy format
+  // writes it.
+  const format = (
+    url: unknown,
+    options: { auth?: boolean; search?: boolean; fragment?: boolean } = {},
+  ) => {
+    if (url instanceof URL) {
+      const { auth = true, search = true, fragment = true } = options;
+      const slashes = url.href.startsWith(`${url.protocol}//`);
+      const user =
+        auth && url.username ? `${url.username}${url.password ? `:${url.password}` : ''}@` : '';
+      return `${url.protocol}${slashes ? '//' : ''}${user}${url.host}${url.pathname}${search ? url.search : ''}${fragment ? url.hash : ''}`;
+    }
+    if (typeof url === 'string') {
+      try {
+        return new URL(url).href;
+      } catch {
+        return url;
+      }
+    }
+    const object = (url ?? {}) as Record<string, unknown>;
+    const string = (key: string) => (object[key] ? String(object[key]) : '');
+    const auth = object.auth ? `${encodeURIComponent(string('auth')).replace(/%3A/g, ':')}@` : '';
+    let protocol = string('protocol');
+    if (protocol && !protocol.endsWith(':')) protocol += ':';
+    let host = '';
+    if (object.host) host = auth + string('host');
+    else if (object.hostname) {
+      const hostname = string('hostname');
+      host =
+        auth + (hostname.includes(':') && !/^\[.*\]$/.test(hostname) ? `[${hostname}]` : hostname);
+      if (object.port) host += `:${string('port')}`;
+    }
+    const query =
+      object.query && typeof object.query === 'object' ? querystring.stringify(object.query) : '';
+    let search = string('search') || (query && `?${query}`);
+    let pathname = string('pathname').replace(/#/g, '%23').replace(/\?/g, '%3F');
+    if (object.slashes || slashed.has(protocol)) {
+      if (object.slashes || host) {
+        if (pathname && !pathname.startsWith('/')) pathname = `/${pathname}`;
+        host = `//${host}`;
+      } else if (protocol === 'file:') host = '//';
+    }
+    search = search.replace(/#/g, '%23');
+    if (search && !search.startsWith('?')) search = `?${search}`;
+    let hash = string('hash');
+    if (hash && !hash.startsWith('#')) hash = `#${hash}`;
+    return protocol + host + pathname + search + hash;
+  };
   return {
     URL,
     URLSearchParams,
     fileURLToPath,
     pathToFileURL,
     parse,
-    format: (url: URL | Record<string, string>) =>
-      url instanceof URL
-        ? url.href
-        : `${url.protocol ?? ''}${url.slashes || url.protocol ? '//' : ''}${url.host ?? url.hostname ?? ''}${url.pathname ?? ''}${url.search ?? ''}${url.hash ?? ''}`,
+    format,
     resolve: (from: string, to: string) =>
       new URL(to, new URL(from, 'resolve://')).href.replace(/^resolve:\/\//, ''),
     domainToASCII: (domain: string) => domain,

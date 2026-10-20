@@ -79,6 +79,56 @@ test("tty.isatty answers stdin's for 0, stdout's and stderr's for 1 and 2", () =
   expect(isatty({ tty: false, stdinTty: true })).toEqual([true, false, false, false]);
 });
 
+describe('url.format', () => {
+  const format = (...args: unknown[]) =>
+    (builtins()('url') as { format(...args: unknown[]): string }).format(...args);
+
+  test("writes a url object's port, query, auth and hash, as Node does", () => {
+    expect(
+      format({
+        protocol: 'http',
+        hostname: 'a.com',
+        port: 8080,
+        pathname: 'x#?y',
+        query: { a: '1 2', b: ['x', 'y'] },
+      }),
+    ).toBe('http://a.com:8080/x%23%3Fy?a=1%202&b=x&b=y');
+    expect(
+      format({
+        protocol: 'https:',
+        host: 'h:1',
+        hostname: 'ignored',
+        port: 2,
+        auth: 'a b:c@d',
+        search: 'q=1#',
+        query: { z: 1 },
+        hash: 'frag',
+      }),
+    ).toBe('https://a%20b:c%40d@h:1?q=1%23#frag');
+    expect(format({ protocol: 'http', hostname: '::1', port: 3 })).toBe('http://[::1]:3');
+  });
+
+  test('gives slashes to the protocols that have them, or when asked', () => {
+    expect(format({ protocol: 'mailto', pathname: 'a@b.c' })).toBe('mailto:a@b.c');
+    expect(format({ protocol: 'mailto', slashes: true, host: 'x', pathname: 'p' })).toBe(
+      'mailto://x/p',
+    );
+    expect(format({ protocol: 'file', pathname: '/etc' })).toBe('file:///etc');
+    expect(format({ protocol: 'http', pathname: '/etc' })).toBe('http:/etc');
+    expect(format({ host: 'a.com', pathname: 'p' })).toBe('a.comp');
+    expect(format({ slashes: true, host: 'a.com', pathname: 'p' })).toBe('//a.com/p');
+    expect(format({})).toBe('');
+  });
+
+  test("a string's and a URL's, with the URL's options", () => {
+    expect(format('http://u:p@a.com/x?y=1#z')).toBe('http://u:p@a.com/x?y=1#z');
+    const url = new URL('http://u:p@a.com:81/p?q#h');
+    expect(format(url)).toBe(url.href);
+    expect(format(url, { auth: false, search: false, fragment: false })).toBe('http://a.com:81/p');
+    expect(format(new URL('mailto:x@y'), {})).toBe('mailto:x@y');
+  });
+});
+
 describe('stream/promises', () => {
   type Streams = Record<string, new (options: object) => NodeJS.ReadWriteStream>;
   const pipeline = () =>
