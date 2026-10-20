@@ -219,9 +219,9 @@ export function createFs(call: SharedCall, cwd: () => string, resolvePath: (p: s
     return file;
   };
 
-  const readAll = (handle: number): Uint8Array => {
+  const readAll = (handle: number, from = 0): Uint8Array => {
     const chunks: Uint8Array[] = [];
-    let offset = 0;
+    let offset = from;
     for (;;) {
       const { bytes } = call({ op: 'read', handle, offset, length: CHUNK });
       chunks.push(bytes);
@@ -346,9 +346,12 @@ export function createFs(call: SharedCall, cwd: () => string, resolvePath: (p: s
     fdatasyncSync(): void {},
     readFileSync(p: unknown, options?: Options): string | Buffer {
       const encoding = encodingOf(options);
+      // An open file's from its position on, which moves.
       if (typeof p === 'number') {
         const file = opened(p, 'read');
-        return decode(readAll(file.handle), encoding);
+        const bytes = readAll(file.handle, file.position);
+        file.position += bytes.length;
+        return decode(bytes, encoding);
       }
       const path = pathOf(p);
       const { answer } = ask('open', String(p), { op: 'open', path });

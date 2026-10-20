@@ -131,6 +131,15 @@ describe('as Node', () => {
   });
 });
 
+test("readFileSync(fd) reads from the file's position on, and moves it", () => {
+  const fs = makeFs();
+  fs.writeFileSync('f' as never, 'hello world' as never);
+  const fd = fs.openSync('f' as never, 'r' as never) as number;
+  fs.readSync(fd as never, Buffer.alloc(6) as never, 0 as never, 6 as never, null as never);
+  expect(fs.readFileSync(fd as never, 'utf8' as never)).toBe('world');
+  expect(fs.readFileSync(fd as never, 'utf8' as never)).toBe('');
+});
+
 describe('promisify', () => {
   test('exists resolves whether the file is there', async () => {
     const fs = makeFs();
