@@ -39,107 +39,129 @@ export interface ThreadHost {
 // Node's ports do.
 export function nodeMessageChannel(hold: () => () => void): typeof MessageChannel {
   const Native = globalThis.MessageChannel;
-  const patch = (port: MessagePort) => {
-    let release: (() => void) | null = null;
-    let referenced = false;
-    let unreferenced = false;
-    let listeners = 0;
-    let closed = false;
-    const update = () => {
-      const want = !closed && (referenced || (listeners > 0 && !unreferenced));
-      if (want && !release) release = hold();
-      else if (!want && release) {
-        release();
-        release = null;
-      }
-    };
-    const wrapped = new Map<(...args: unknown[]) => void, (event: MessageEvent) => void>();
-    const target = port as MessagePort & Record<string, unknown>;
-    const on = (event: string, fn: (...args: unknown[]) => void) => {
-      if (event === 'message') {
-        const listener = (e: MessageEvent) => fn(e.data);
-        wrapped.set(fn, listener);
-        port.addEventListener('message', listener);
-        port.start();
-        listeners++;
-        update();
-      } else if (event === 'close') port.addEventListener('close' as never, fn as never);
-      return port;
-    };
-    const off = (event: string, fn: (...args: unknown[]) => void) => {
-      const listener = wrapped.get(fn);
-      if (event === 'message' && listener) {
-        port.removeEventListener('message', listener);
-        wrapped.delete(fn);
-        listeners--;
-        update();
-      }
-      return port;
-    };
-    Object.assign(target, {
-      on,
-      addListener: on,
-      once: (event: string, fn: (...args: unknown[]) => void) => {
-        const once = (...args: unknown[]) => {
-          off(event, once);
-          fn(...args);
-        };
-        return on(event, once);
-      },
-      off,
-      removeListener: off,
-      removeAllListeners: () => {
-        for (const fn of [...wrapped.keys()]) off('message', fn);
-        return port;
-      },
-      ref: () => {
-        referenced = true;
-        unreferenced = false;
-        update();
-        return port;
-      },
-      unref: () => {
-        referenced = false;
-        unreferenced = true;
-        update();
-        return port;
-      },
-      hasRef: () => release !== null,
-    });
-    const close = port.close.bind(port);
-    target.close = () => {
-      closed = true;
-      update();
-      close();
-    };
-    // onmessage, assigned, listens as well.
-    let handler: ((event: MessageEvent) => void) | null = null;
-    Object.defineProperty(target, 'onmessage', {
-      get: () => handler,
-      set: (fn: ((event: MessageEvent) => void) | null) => {
-        if (handler) port.removeEventListener('message', handler);
-        if (handler && !fn) listeners--;
-        if (fn && !handler) listeners++;
-        handler = fn;
-        if (fn) {
-          port.addEventListener('message', fn);
-          port.start();
-        }
-        update();
-      },
-    });
-  };
   return class extends Native {
     constructor() {
       super();
-      patch(this.port1);
-      patch(this.port2);
+      nodePort(this.port1, hold);
+      nodePort(this.port2, hold);
     }
   };
 }
 
+const NODE_PORT = Symbol('node port');
+
+// A browser's MessagePort as Node's (nodeMessageChannel), once.
+export function nodePort(port: MessagePort, hold: () => () => void): void {
+  const target = port as MessagePort & Record<string | symbol, unknown>;
+  if (target[NODE_PORT]) return;
+  target[NODE_PORT] = true;
+  let release: (() => void) | null = null;
+  let referenced = false;
+  let unreferenced = false;
+  let listeners = 0;
+  let closed = false;
+  const update = () => {
+    const want = !closed && (referenced || (listeners > 0 && !unreferenced));
+    if (want && !release) release = hold();
+    else if (!want && release) {
+      release();
+      release = null;
+    }
+  };
+  const wrapped = new Map<(...args: unknown[]) => void, (event: MessageEvent) => void>();
+  const on = (event: string, fn: (...args: unknown[]) => void) => {
+    if (event === 'message') {
+      const listener = (e: MessageEvent) => fn(e.data);
+      wrapped.set(fn, listener);
+      port.addEventListener('message', listener);
+      port.start();
+      listeners++;
+      update();
+    } else if (event === 'close') port.addEventListener('close' as never, fn as never);
+    return port;
+  };
+  const off = (event: string, fn: (...args: unknown[]) => void) => {
+    const listener = wrapped.get(fn);
+    if (event === 'message' && listener) {
+      port.removeEventListener('message', listener);
+      wrapped.delete(fn);
+      listeners--;
+      update();
+    }
+    return port;
+  };
+  Object.assign(target, {
+    on,
+    addListener: on,
+    once: (event: string, fn: (...args: unknown[]) => void) => {
+      const once = (...args: unknown[]) => {
+        off(event, once);
+        fn(...args);
+      };
+      return on(event, once);
+    },
+    off,
+    removeListener: off,
+    removeAllListeners: () => {
+      for (const fn of [...wrapped.keys()]) off('message', fn);
+      return port;
+    },
+    ref: () => {
+      referenced = true;
+      unreferenced = false;
+      update();
+      return port;
+    },
+    unref: () => {
+      referenced = false;
+      unreferenced = true;
+      update();
+      return port;
+    },
+    hasRef: () => release !== null,
+  });
+  const close = port.close.bind(port);
+  target.close = () => {
+    closed = true;
+    update();
+    close();
+  };
+  // onmessage, assigned, listens as well.
+  let handler: ((event: MessageEvent) => void) | null = null;
+  Object.defineProperty(target, 'onmessage', {
+    get: () => handler,
+    set: (fn: ((event: MessageEvent) => void) | null) => {
+      if (handler) port.removeEventListener('message', handler);
+      if (handler && !fn) listeners--;
+      if (fn && !handler) listeners++;
+      handler = fn;
+      if (fn) {
+        port.addEventListener('message', fn);
+        port.start();
+      }
+      update();
+    },
+  });
+}
+
+// The ports a message brought (its value's), as Node's.
+const nodePorts = (ports: readonly MessagePort[] | undefined, hold: () => () => void) => {
+  for (const port of ports ?? []) nodePort(port, hold);
+};
+
+// The ports in a value (a thread's workerData), as Node's.
+function nodePortsIn(value: unknown, hold: () => () => void, seen = new Set<unknown>()): void {
+  if (!value || typeof value !== 'object' || seen.has(value)) return;
+  seen.add(value);
+  if (value instanceof MessagePort) nodePort(value, hold);
+  else if (Array.isArray(value)) for (const each of value) nodePortsIn(each, hold, seen);
+  else if (Object.getPrototypeOf(value) === Object.prototype)
+    for (const each of Object.values(value)) nodePortsIn(each, hold, seen);
+}
+
 export function createThreads(host: ThreadHost) {
   const parentPort = host.self ? createParentPort(host) : null;
+  nodePortsIn(host.self?.workerData, host.hold);
 
   class Worker extends EventEmitter {
     threadId: number;
@@ -182,7 +204,10 @@ export function createThreads(host: ThreadHost) {
         argv: (options.argv ?? []).map(String),
         env: typeof options.env === 'object' ? options.env : host.env,
       };
-      this.thread.onmessage = ({ data }) => this.receive(data);
+      this.thread.onmessage = ({ data, ports }) => {
+        nodePorts(ports, host.hold);
+        this.receive(data);
+      };
       this.thread.onerror = (event) => {
         event.preventDefault();
         this.emit('error', new Error(event.message || 'the worker failed to start'));
@@ -263,8 +288,10 @@ export function createThreads(host: ThreadHost) {
     receiveMessageOnPort: () => undefined,
     getEnvironmentData: () => undefined,
     setEnvironmentData() {},
-    // What the parent sends, for the thread's entry (index.ts) to hand on.
-    deliver(data: unknown) {
+    // What the parent sends (and the ports it brought), for the thread's
+    // entry (index.ts) to hand on.
+    deliver(data: unknown, ports?: readonly MessagePort[]) {
+      nodePorts(ports, host.hold);
       (parentPort?.deliver as ((data: unknown) => void) | undefined)?.(data);
     },
   };

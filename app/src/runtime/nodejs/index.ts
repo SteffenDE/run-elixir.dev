@@ -363,7 +363,7 @@ addEventListener(
   ) => {
     const data = event.data;
     if (data?.kind === 'start') void run(data);
-    else if (data?.kind === 'message') threads?.deliver(data.data);
+    else if (data?.kind === 'message') threads?.deliver(data.data, event.ports);
     else if (data?.kind === 'net') net?.receive(data);
     else if (data?.kind === 'child') child?.receive(data);
     else if (data?.kind === 'changed') watched?.(data.paths);
