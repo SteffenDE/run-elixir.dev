@@ -205,7 +205,13 @@ const scriptPorts: Ports = {
     connection.onend = () => opened.end();
     connection.onclose = () => opened.close();
     opened.ondata = (bytes) => connection.write(bytes);
-    opened.onend = () => connection.end();
+    // Ended with an error (a reset, the tunnel broken): the process sees
+    // ECONNRESET, not the other end's FIN.
+    opened.onend = (error) => {
+      if (!error) return connection.end();
+      connection.reset();
+      opened.close();
+    };
     return opened.local;
   },
   // A process's DNS message, answered as a node's (runtime/dns.ts).

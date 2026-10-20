@@ -28,13 +28,18 @@ export interface Listener {
 // a connection to `port` (with `host`: HTTPS carried there by fetch), or
 // null when nothing listens there; dial connects `connection` to another
 // host's `address` (through the tailnet), answering this end's address
-// there, or failing with the error's `code` (ENETUNREACH, …); resolve
+// there, or failing with the error's `code` (ENETUNREACH, …), and resets
+// it if it breaks off; resolve
 // answers a DNS message; udp gives a process its UDP ports.
 export interface Ports {
   listen(port: number, listener: Listener): number | null;
   unlisten(port: number, listener: Listener): void;
   route(port: number, host?: string): ((connection: Served) => void) | null;
-  dial(connection: Served, address: string, port: number): Promise<string | undefined>;
+  dial(
+    connection: Served & { reset(): void },
+    address: string,
+    port: number,
+  ): Promise<string | undefined>;
   resolve(query: Uint8Array): Promise<Uint8Array>;
   udp(): UdpPorts;
 }
@@ -77,6 +82,14 @@ class ScriptConnection implements Served {
     this.closed = true;
     this.forget(this.id);
     this.thread.postMessage({ kind: 'net', op: 'close', id: this.id });
+  }
+  // It broke off on the way (a dialed one's tunnel): the process's
+  // socket fails with ECONNRESET.
+  reset(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.forget(this.id);
+    this.thread.postMessage({ kind: 'net', op: 'reset', id: this.id });
   }
   // The process closed it, or ended.
   closedBy(why: CloseReason): void {

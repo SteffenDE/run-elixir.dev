@@ -15,7 +15,8 @@
 // the host through the tailnet, over which the socket does TLS itself,
 // tls.ts's Engine) or "error REASON". It hears { op: 'connected', id, local? }
 // or { op: 'refused', id, code? }. Then { op: 'data', id, bytes },
-// { op: 'end', id } and { op: 'close', id } go both ways, and { op:
+// { op: 'end', id } and { op: 'close', id } go both ways, { op: 'reset',
+// id } says a connection through the tailnet broke off, and { op:
 // 'unlisten', port } stops a listener. A DNS message goes as { op: 'dns',
 // ref, query } and its answer comes as { op: 'dns', ref, answer }.
 import { Buffer } from './buffer';
@@ -34,7 +35,7 @@ export type NetMessage =
   | { kind: 'net'; op: 'connected'; id: number; local?: string }
   | { kind: 'net'; op: 'refused'; id: number; code?: string }
   | { kind: 'net'; op: 'dns'; ref: number; answer: Uint8Array }
-  | { kind: 'net'; op: 'end' | 'close'; id: number }
+  | { kind: 'net'; op: 'end' | 'close' | 'reset'; id: number }
   | DgramMessage;
 
 type Hold = () => () => void;
@@ -57,12 +58,14 @@ const ERRNOS: Record<string, number> = {
   ENETUNREACH: -101,
   EHOSTUNREACH: -113,
   ETIMEDOUT: -110,
+  ECONNRESET: -104,
 };
 const MESSAGES: Record<string, string> = {
   ECONNREFUSED: 'connection refused',
   ENETUNREACH: 'network is unreachable',
   EHOSTUNREACH: 'no route to host',
   ETIMEDOUT: 'connection timed out',
+  ECONNRESET: 'connection reset by peer',
 };
 
 const netError = (
@@ -566,11 +569,17 @@ export function createNet(post: (message: unknown) => void, hold: Hold, runtime 
       else if (message.op === 'end') socket.push(null);
       else {
         sockets.delete(message.id);
-        // What came before it is read first (tls.ts closeAfterEnd); the
-        // connection holds the loop no more, as a closed handle would not.
+        // What came before a close is read first (tls.ts closeAfterEnd); a
+        // reset is an error at once. The connection holds the loop no more,
+        // as a closed handle would not.
         socket.release?.();
         socket.release = null;
-        closeAfterEnd(socket);
+        const { remotePort, remoteAddress } = socket;
+        if (message.op === 'reset')
+          socket.destroy(
+            netError('ECONNRESET', 'read', remotePort, MESSAGES.ECONNRESET, remoteAddress),
+          );
+        else closeAfterEnd(socket);
       }
     }
   };
