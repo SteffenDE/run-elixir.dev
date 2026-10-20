@@ -23,6 +23,36 @@ describe('inspect', () => {
   });
 });
 
+test('isDeepStrictEqual as Node', () => {
+  const equal = (a: unknown, b: unknown) => util.isDeepStrictEqual(a, b);
+  const c1: Record<string, unknown> = { a: 1 };
+  c1.self = c1;
+  const c2: Record<string, unknown> = { a: 1 };
+  c2.self = c2;
+  const pairs: [unknown, unknown, boolean][] = [
+    [/a/, /b/, false],
+    [/a/g, /a/g, true],
+    [/a/g, /a/i, false],
+    [new Error('a'), new Error('b'), false],
+    [new Error('a'), new Error('a'), true],
+    [new Error('a'), new TypeError('a'), false],
+    [new Error('a', { cause: 1 }), new Error('a', { cause: 2 }), false],
+    [new Set([{ a: 1 }]), new Set([{ a: 1 }]), true],
+    [new Set([{ a: 1 }]), new Set([{ a: 2 }]), false],
+    [new Set([1, { a: 1 }]), new Set([1, { a: 1 }]), true],
+    [new Map([[{ k: 1 }, 1]]), new Map([[{ k: 1 }, 1]]), true],
+    [new Map([[{ k: 1 }, 1]]), new Map([[{ k: 1 }, 2]]), false],
+    [new Number(1), new Number(2), false],
+    [new Uint8Array([1, 2]), new Uint8Array([1, 3]), false],
+    [new Uint8Array([1, 2]), new Uint8Array([1, 2]), true],
+    [{ [Symbol.for('s')]: 1 }, { [Symbol.for('s')]: 2 }, false],
+    [c1, c2, true],
+    // oxlint-disable-next-line no-sparse-arrays -- a hole.
+    [[1, , 3], [1, undefined, 3], false],
+  ];
+  for (const [a, b, expected] of pairs) expect([a, b, equal(a, b)]).toEqual([a, b, expected]);
+});
+
 describe('promisify', () => {
   test('resolves the first value a callback is given', async () => {
     const f = (_a: unknown, done: (e: unknown, ...v: unknown[]) => void) => done(null, 1, 2);

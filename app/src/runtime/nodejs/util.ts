@@ -318,27 +318,87 @@ export const types = {
   isDataView: (v: unknown) => v instanceof DataView,
 };
 
-export function isDeepStrictEqual(a: unknown, b: unknown): boolean {
+// As Node's: a regular expression's source and flags, an error's name and
+// message (and cause), a boxed primitive's value, a view's bytes, a Set's
+// or a Map's objects by an equal one, enumerable symbol keys too, and
+// cycles.
+export function isDeepStrictEqual(
+  a: unknown,
+  b: unknown,
+  seen = new Map<object, Set<object>>(),
+): boolean {
   if (Object.is(a, b)) return true;
   if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
   if (Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false;
-  if (a instanceof Date) return a.getTime() === (b as Date).getTime();
+  const tag = Object.prototype.toString.call(a);
+  if (tag !== Object.prototype.toString.call(b)) return false;
+  if (seen.get(a)?.has(b)) return true;
+  if (!seen.has(a)) seen.set(a, new Set());
+  seen.get(a)!.add(b);
+  const equal = (x: unknown, y: unknown) => isDeepStrictEqual(x, y, seen);
+  if (a instanceof Date && a.getTime() !== (b as Date).getTime()) return false;
+  if (a instanceof RegExp) {
+    const other = b as RegExp;
+    if (String(a) !== String(other) || a.lastIndex !== other.lastIndex) return false;
+  }
+  if (a instanceof Error) {
+    const other = b as Error;
+    if (a.name !== other.name || a.message !== other.message) return false;
+    if (('cause' in a || 'cause' in other) && !equal(a.cause, other.cause)) return false;
+  }
+  if (/^\[object (Number|String|Boolean|BigInt|Symbol)\]$/.test(tag)) {
+    const value = (x: object) => (x as { valueOf(): unknown }).valueOf();
+    if (!Object.is(value(a), value(b))) return false;
+  }
+  if (ArrayBuffer.isView(a)) {
+    const x = new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
+    const y = new Uint8Array((b as ArrayBufferView).buffer, (b as ArrayBufferView).byteOffset);
+    if (x.length !== (b as ArrayBufferView).byteLength || x.some((byte, i) => byte !== y[i]))
+      return false;
+  }
+  // `item`'s match among `others`' objects not matched yet.
+  const match = (item: unknown, others: Iterable<unknown>, used: Set<unknown>, ok = equal) => {
+    if (typeof item !== 'object' || item === null) return false;
+    for (const other of others)
+      if (!used.has(other) && ok(item, other)) {
+        used.add(other);
+        return true;
+      }
+    return false;
+  };
   if (a instanceof Map) {
     const other = b as Map<unknown, unknown>;
-    return (
-      a.size === other.size &&
-      [...a].every(([k, v]) => other.has(k) && isDeepStrictEqual(v, other.get(k)))
-    );
+    if (a.size !== other.size) return false;
+    const used = new Set<unknown>();
+    for (const [k, v] of a) {
+      if (other.has(k) && (typeof k !== 'object' || k === null || !used.has(k))) {
+        if (!equal(v, other.get(k))) return false;
+        used.add(k);
+      } else if (!match(k, other.keys(), used, (x, y) => equal(x, y) && equal(v, other.get(y))))
+        return false;
+    }
   }
   if (a instanceof Set) {
     const other = b as Set<unknown>;
-    return a.size === other.size && [...a].every((v) => other.has(v));
+    if (a.size !== other.size) return false;
+    const used = new Set<unknown>();
+    for (const v of a)
+      if (other.has(v)) used.add(v);
+      else if (!match(v, other, used)) return false;
   }
-  const ka = Object.keys(a);
-  const kb = Object.keys(b);
-  if (ka.length !== kb.length) return false;
-  return ka.every((k) =>
-    isDeepStrictEqual((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]),
+  if (ArrayBuffer.isView(a)) return true;
+  const keys = (x: object) => [
+    ...Object.keys(x),
+    ...Object.getOwnPropertySymbols(x).filter((s) =>
+      Object.prototype.propertyIsEnumerable.call(x, s),
+    ),
+  ];
+  const ka = keys(a);
+  if (ka.length !== keys(b).length) return false;
+  return ka.every(
+    (k) =>
+      Object.prototype.propertyIsEnumerable.call(b, k) &&
+      equal((a as Record<PropertyKey, unknown>)[k], (b as Record<PropertyKey, unknown>)[k]),
   );
 }
 
@@ -514,7 +574,7 @@ export function createUtil(warn: (text: string) => void) {
     },
     debuglog: () => Object.assign(() => {}, { enabled: false }),
     debug: () => Object.assign(() => {}, { enabled: false }),
-    isDeepStrictEqual,
+    isDeepStrictEqual: (a: unknown, b: unknown) => isDeepStrictEqual(a, b),
     types,
     isArray: Array.isArray,
     isError: (v: unknown) => v instanceof Error,
