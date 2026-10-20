@@ -20,13 +20,18 @@ export interface Shared {
 
 // A process's lock (runtime/nodejs), which its worker threads share, one
 // call at a time: its word (0 when free, else its holder's token), the last
-// token given, and for each thread its parent's token and whether it is
-// being stopped. The process's own thread is 1. A thread being stopped (or
-// under one) takes the lock no more: it waits for good, for its parent to
-// stop it once nothing under it holds the lock (threads.ts), so that none
-// is stopped holding it.
+// token given, and for each thread its parent's token, whether it is being
+// stopped, and whether it is taking or holds the lock (its entry). The
+// process's own thread is 1. A thread being stopped (or under one) takes the
+// lock no more: it waits for good, for its parent to stop it once none
+// under it is in its entry (threads.ts), so that none is stopped holding
+// it. A thread is in its entry before it looks at its stop word, and its
+// parent sets that word before it looks at the entries: either the thread
+// sees its stop, or its parent sees it in its entry and waits it out.
 const THREADS = 1024;
-export const processLock = () => new SharedArrayBuffer(4 * (2 + 2 * THREADS));
+const STOP = 2 + THREADS;
+const ENTRY = 2 + 2 * THREADS;
+export const processLock = () => new SharedArrayBuffer(4 * (2 + 3 * THREADS));
 
 // A new thread's token, under `parent`'s.
 export function lockThread(lock: SharedArrayBuffer, parent: number): number {
@@ -46,12 +51,14 @@ function lockUnder(words: Int32Array, token: number, under: number): boolean {
 
 // Thread `token` and those under it are being stopped.
 export function lockStop(lock: SharedArrayBuffer, token: number): void {
-  if (token < THREADS) Atomics.store(new Int32Array(lock), 2 + THREADS + token, 1);
+  if (token < THREADS) Atomics.store(new Int32Array(lock), STOP + token, 1);
 }
 
-// Whether thread `token`, or one under it, holds the lock.
-export function lockHeldUnder(lock: SharedArrayBuffer, token: number): boolean {
+// Whether thread `token`, or one under it, holds the lock or is taking it.
+export function lockBusyUnder(lock: SharedArrayBuffer, token: number): boolean {
   const words = new Int32Array(lock);
+  for (let at = 1; at < THREADS; at++)
+    if (Atomics.load(words, ENTRY + at) && lockUnder(words, at, token)) return true;
   const holder = Atomics.load(words, 0);
   return holder !== 0 && lockUnder(words, holder, token);
 }
@@ -69,14 +76,19 @@ export function sharedClient(
   // The stop word of this thread, or of one it is under, that is set; -1.
   const stopped = () => {
     for (let at = token; at > 1 && at < THREADS; at = Atomics.load(words, 2 + at))
-      if (Atomics.load(words, 2 + THREADS + at)) return 2 + THREADS + at;
+      if (Atomics.load(words, STOP + at)) return STOP + at;
     return -1;
   };
+  const entry = (on: number) => token < THREADS && Atomics.store(words, ENTRY + token, on);
   return (request, bytes) => {
+    entry(1);
     for (let holder; ;) {
       // Being stopped: waits for good (the word stays set).
       const stop = stopped();
-      if (stop >= 0) for (;;) Atomics.wait(words, stop, 1);
+      if (stop >= 0) {
+        entry(0);
+        for (;;) Atomics.wait(words, stop, 1);
+      }
       if ((holder = Atomics.compareExchange(words, 0, 0, token)) === 0) break;
       Atomics.wait(words, 0, holder, 10);
     }
@@ -85,6 +97,7 @@ export function sharedClient(
     } finally {
       Atomics.store(words, 0, 0);
       Atomics.notify(words, 0, 1);
+      entry(0);
     }
   };
 }

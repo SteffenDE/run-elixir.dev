@@ -5,7 +5,7 @@
 // SharedArrayBuffers, WebAssembly memories and modules pass as they are
 // (napi-rs's threads share a memory this way).
 import { EventEmitter } from 'events';
-import { lockHeldUnder, lockStop, lockThread } from '../wasi/shared';
+import { lockBusyUnder, lockStop, lockThread } from '../wasi/shared';
 
 // What a thread starts with, beside the process's own start fields.
 export interface ThreadStart {
@@ -163,11 +163,10 @@ function nodePortsIn(value: unknown, hold: () => () => void, seen = new Set<unkn
     for (const each of Object.values(value)) nodePortsIn(each, hold, seen);
 }
 
-// Once thread `token` and those under it hold the lock no more: a moment
-// for one that was about to take it, then for its call to be answered.
+// Once thread `token` and those under it neither hold the lock nor are
+// taking it (wasi/shared.ts).
 async function stopped(lock: SharedArrayBuffer, token: number): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  while (lockHeldUnder(lock, token)) await new Promise((resolve) => setTimeout(resolve, 5));
+  while (lockBusyUnder(lock, token)) await new Promise((resolve) => setTimeout(resolve, 5));
 }
 
 export function createThreads(host: ThreadHost) {
