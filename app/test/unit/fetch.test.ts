@@ -68,6 +68,70 @@ describe('a request', () => {
   });
 });
 
+describe('an abort', () => {
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 10));
+  // What a body read ends with: its text, or its error's name.
+  const outcome = (read: Promise<string>) =>
+    read.then(
+      (text) => `text ${text}`,
+      (error: Error) => error.name,
+    );
+
+  test('before the request rejects with the signal’s reason', async () => {
+    const fetch = fetcher((socket) => socket.push(OK));
+    const signal = AbortSignal.abort();
+    await expect(fetch('http://localhost:1/', { signal })).rejects.toBe(signal.reason);
+  });
+
+  test('before the answer rejects with the signal’s reason', async () => {
+    const controller = new AbortController();
+    const fetch = fetcher(() => controller.abort());
+    await expect(fetch('http://localhost:1/', { signal: controller.signal })).rejects.toBe(
+      controller.signal.reason,
+    );
+  });
+
+  for (const [framing, answer] of [
+    ['in chunks', 'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n'],
+    ['until the connection ends', 'HTTP/1.1 200 OK\r\n\r\nok'],
+  ])
+    test(`in a body ${framing} errors it with the signal’s reason`, async () => {
+      const controller = new AbortController();
+      const fetch = fetcher((socket) => socket.push(answer));
+      const res = await fetch('http://localhost:1/', { signal: controller.signal });
+      const read = outcome(res.text());
+      await tick();
+      controller.abort();
+      expect(await read).toBe('AbortError');
+    });
+
+  test('is heard no more once the body is read', async () => {
+    const controller = new AbortController();
+    let heard = 0;
+    const { signal } = controller;
+    const add = signal.addEventListener.bind(signal);
+    const remove = signal.removeEventListener.bind(signal);
+    signal.addEventListener = ((...args: Parameters<typeof add>) => {
+      heard++;
+      add(...args);
+    }) as typeof add;
+    signal.removeEventListener = ((...args: Parameters<typeof remove>) => {
+      heard--;
+      remove(...args);
+    }) as typeof remove;
+    const fetch = fetcher((socket, head) =>
+      socket.push(
+        head.startsWith('GET /a')
+          ? 'HTTP/1.1 302 Found\r\nLocation: /b\r\nContent-Length: 0\r\n\r\n'
+          : OK,
+      ),
+    );
+    const res = await fetch('http://localhost:1/a', { signal });
+    expect(await res.text()).toBe('ok');
+    expect(heard).toBe(0);
+  });
+});
+
 describe('a redirect', () => {
   test('by 303 keeps a HEAD a HEAD', async () => {
     const lines: string[] = [];

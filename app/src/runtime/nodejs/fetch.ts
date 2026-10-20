@@ -15,6 +15,7 @@ type Incoming = {
   rawHeaders: string[];
   headers: Record<string, string | string[] | undefined>;
   on(event: string, listener: (...args: never[]) => void): Incoming;
+  socket: { destroy(): void } | null;
   destroy(error?: Error): void;
   pause(): void;
   resume(): void;
@@ -30,6 +31,9 @@ const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 const NULL_BODY = new Set([101, 204, 205, 304]);
 
 const failed = (cause: unknown) => Object.assign(new TypeError('fetch failed'), { cause });
+// What an abort rejects with: the signal's reason.
+const reasonOf = (signal: AbortSignal) =>
+  signal.reason ?? new DOMException('This operation was aborted', 'AbortError');
 
 // hold(): the process's loop held, until the release it answers (a fetch
 // holds it from its call to its body's end, as Node's does: reading the
@@ -48,14 +52,23 @@ export function createFetch(
     signal: AbortSignal | null,
   ) =>
     new Promise<Incoming>((resolve, reject) => {
+      if (signal?.aborted) return reject(reasonOf(signal));
       const flat: string[] = [];
       headers.forEach((value, name) => flat.push(name, value));
       const client = url.protocol === 'https:' ? https : http;
-      const req = client.request(url, { method, headers: flat }, resolve);
-      req.on('error', (error) => reject(failed(error)));
-      const abort = () => req.destroy(signal!.reason ?? new DOMException('aborted', 'AbortError'));
-      if (signal?.aborted) return abort();
-      signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+      // The signal is heard until the answer's head (or the error).
+      const abort = () => {
+        reject(reasonOf(signal!));
+        req.destroy(reasonOf(signal!));
+      };
+      const req = client.request(url, { method, headers: flat }, (res) => {
+        signal?.removeEventListener('abort', abort);
+        resolve(res);
+      });
+      req.on('error', (error) => {
+        signal?.removeEventListener('abort', abort);
+        reject(failed(error));
+      });
       signal?.addEventListener('abort', abort, { once: true });
       if (body?.length) req.write(body);
       req.end();
@@ -76,7 +89,8 @@ export function createFetch(
     init: RequestInit,
     release: () => void,
   ): Promise<Response> => {
-    const request = new Request(input, init);
+    // (Its signal is heard below, not by a Request that would keep it.)
+    const request = new Request(input, { ...init, signal: null });
     let url = new URL(request.url);
     if (url.protocol !== 'http:' && url.protocol !== 'https:')
       return browserFetch(input, init).finally(release);
@@ -126,13 +140,31 @@ export function createFetch(
       // The body as it comes, decompressed as Node's fetch does.
       let stream: ReadableStream<Uint8Array> | null = null;
       if (method !== 'HEAD' && !NULL_BODY.has(res.statusCode)) {
+        // An abort, until the body's end, errors it with the signal's
+        // reason and closes the connection.
+        let abort = () => {};
+        const unheard = () => signal?.removeEventListener('abort', abort);
         stream = new ReadableStream<Uint8Array>({
           start(controller) {
+            abort = () => {
+              unheard();
+              controller.error(reasonOf(signal!));
+              res.socket?.destroy();
+            };
             res.on('data', (chunk: Uint8Array) => controller.enqueue(new Uint8Array(chunk)));
-            res.on('end', () => controller.close());
-            res.on('error', (error: Error) => controller.error(failed(error)));
+            res.on('end', () => {
+              unheard();
+              controller.close();
+            });
+            res.on('error', (error: Error) => {
+              unheard();
+              controller.error(failed(error));
+            });
+            if (signal?.aborted) abort();
+            else signal?.addEventListener('abort', abort, { once: true });
           },
           cancel() {
+            unheard();
             res.destroy();
           },
         });
