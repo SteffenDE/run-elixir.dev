@@ -733,8 +733,10 @@ export function createHttp(net: Net) {
           state.busy = true;
           res.on('finish', () => {
             state.busy = false;
-            if (!res.shouldKeepAlive || ended) socket.end();
-            else parse();
+            if (!res.shouldKeepAlive) return void socket.end();
+            // A client that ended its side is answered what it asked before.
+            parse();
+            if (ended && !state.busy && !upgraded) socket.end();
           });
           if (/100-continue/i.test(String(req.headers.expect ?? '')))
             if (this.listenerCount('checkContinue')) {

@@ -82,6 +82,42 @@ describe('a response as the connection ends', () => {
   });
 });
 
+// A connection to a server, which keeps what it is sent (and its end, as
+// <end>).
+function served() {
+  const sent: Buffer[] = [];
+  const socket = new Duplex({
+    allowHalfOpen: true,
+    read() {},
+    write(chunk, _encoding, callback) {
+      sent.push(Buffer.from(chunk));
+      callback();
+    },
+    final(callback) {
+      sent.push(Buffer.from('<end>'));
+      callback();
+    },
+  });
+  return { socket, sent: () => Buffer.concat(sent).toString() };
+}
+
+const later = (ms = 20) => new Promise((resolve) => setTimeout(resolve, ms));
+
+describe('a server', () => {
+  test('answers the requests that came before the client ended its side', async () => {
+    const { http } = createHttp({ Server: EventEmitter } as never);
+    const server = new http.Server((req, res) => setTimeout(() => res.end(`hi ${req.url}`), 5));
+    const { socket, sent } = served();
+    server.emit('connection', socket);
+    socket.push('GET /a HTTP/1.1\r\nHost: x\r\n\r\nGET /b HTTP/1.1\r\nHost: x\r\n\r\n');
+    socket.push(null);
+    await later(40);
+    expect(sent()).toContain('hi /a');
+    expect(sent()).toContain('hi /b');
+    expect(sent()).toMatch(/<end>$/);
+  });
+});
+
 test("an upgrade's connection is its owner's: its error is not the response's", async () => {
   const { http } = createHttp({ Server: EventEmitter } as never);
   const socket = connection();
