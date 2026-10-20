@@ -1,6 +1,6 @@
 import { gzipSync } from 'node:zlib';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { npmProgram, unpackBatches } from '../../src/project/lib/programs/npm';
+import { npmProgram, splitRequest, unpackBatches } from '../../src/project/lib/programs/npm';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -181,5 +181,20 @@ describe('npm install', () => {
     expect(Object.fromEntries(links)).toEqual({
       '/p/node_modules/.bin/tsc': '../p3-ts5/bin/tsc',
     });
+  });
+
+  test('an alias installs by name@npm:package@range', async () => {
+    const { fs } = registry([{ name: 'p4-typescript', version: '5.1.0' }]);
+    const { code } = await npm(fs, {}, 'install', 'p4-ts5@npm:p4-typescript@~5.1');
+    expect(code).toBe(0);
+    const pkg = JSON.parse(new TextDecoder().decode(await fs.read('/p/package.json')));
+    expect(pkg.dependencies).toEqual({ 'p4-ts5': 'npm:p4-typescript@~5.1' });
+    expect(await installed(fs)).toEqual({ 'node_modules/p4-ts5': '5.1.0' });
+  });
+
+  test('a request splits at the @ after its name', () => {
+    expect(splitRequest('@s/a@1.2')).toEqual(['@s/a', '1.2']);
+    expect(splitRequest('@s/a')).toEqual(['@s/a', 'latest']);
+    expect(splitRequest('ts5@npm:@s/ts@5')).toEqual(['ts5', 'npm:@s/ts@5']);
   });
 });

@@ -453,6 +453,13 @@ export function unpackBatches<T extends { location: string }>(placed: T[], size:
   return batches;
 }
 
+// A request's name and spec (name@spec, an alias's spec npm:other@range
+// with a @ of its own), or the name's latest.
+export function splitRequest(request: string): [string, string] {
+  const at = request.indexOf('@', 1);
+  return at > 0 ? [request.slice(0, at), request.slice(at + 1)] : [request, 'latest'];
+}
+
 // `npm install` in `root`, with `add` (names with optional @spec) added
 // to its dependencies (dev: its devDependencies). The number of packages
 // it put in place.
@@ -468,17 +475,18 @@ async function install(
   const lock = await readJson<Lock>(fs, `${root}/package-lock.json`);
   let changed = false;
   for (const request of add) {
-    const at = request.lastIndexOf('@');
-    const [name, spec] =
-      at > 0 ? [request.slice(0, at), request.slice(at + 1)] : [request, 'latest'];
+    const [name, spec] = splitRequest(request);
     const target = parseSpec(name, spec);
     const manifest = pick(await packument(target.name), target.range);
     if (!manifest) throw new NpmError(`${request}: no version matches`);
     const field = options.dev ? 'devDependencies' : 'dependencies';
     const saved =
-      valid(spec) || !validRange(spec) || spec === 'latest' || spec === '*'
+      valid(target.range) ||
+      !validRange(target.range) ||
+      target.range === 'latest' ||
+      target.range === '*'
         ? `${options.exact ? '' : '^'}${manifest.version}`
-        : spec;
+        : target.range;
     const deps = {
       ...(pkg[field] as Record<string, string> | undefined),
       [name]: target.name !== name ? `npm:${target.name}@${saved}` : saved,
@@ -818,8 +826,7 @@ async function npx(
     process.write('npx: a package or command to run\n');
     return 1;
   }
-  const at = request.lastIndexOf('@');
-  const [name, spec] = at > 0 ? [request.slice(0, at), request.slice(at + 1)] : [request, 'latest'];
+  const [name, spec] = splitRequest(request);
   let bin = spec === 'latest' ? await findBin(fs, context.cwd, name.split('/').pop()!) : null;
   if (!bin) {
     const home = context.env.HOME ?? '/home/user';
