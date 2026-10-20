@@ -256,8 +256,9 @@ worker: what crosses to the apex's Tailscale worker is TLS.
   `subjectaltname` (not its dates, fingerprints or serial).
 - `checkServerIdentity`, the option and the exported one (Node's rules),
   once rustls has authorized the certificate; a connection that closes
-  before the handshake is `ECONNRESET`, as Node's. Not over the tailnet's
-  `https.request` yet (`net.ts`'s own TLS).
+  before the handshake is `ECONNRESET`, as Node's. The tailnet's
+  `https.request` (`net.ts`'s own TLS) asks it too; by the gateway's
+  `fetch()`, the browser checks the certificate and it is not asked.
 - Not yet: `tls.createServer`, sessions and resumption, `rootCertificates`'
   PEMs, a certificate's dates.
 
@@ -397,7 +398,6 @@ Codex's too (Rust); opencode needs Bun.
 4. A REPL (`node` alone); a page program's own stderr (a third
    stream); a test of a resize and of a TUI (Ink).
 5. `fs.watch` in a worker thread (only a process hears the changes).
-6. TLS's rest: a certificate's dates and fingerprints, the tailnet's
-   `https.request` checking `checkServerIdentity`, session
+6. TLS's rest: a certificate's dates and fingerprints, session
    resumption, `tls.createServer`; tls.wasm compiled once by the exec
    frame (as `beam.wasm` is) rather than once per process.
