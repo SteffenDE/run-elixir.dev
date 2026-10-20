@@ -5,8 +5,8 @@
 // that a module loads synchronously however it is required or imported
 // (one that awaits at its top level, or imports one that does, runs once
 // those imports have).
-// import() answers a namespace as Node's does: an ES module's exports, a
-// CommonJS module's as its default and its names.
+// An import answers a namespace as Node's does: an ES module's exports, a
+// CommonJS module's module.exports as its default, and its names.
 import { transform } from 'sucrase';
 import { pieces, renameImportCalls, rewriteCode } from './source';
 import type { createPath } from './path';
@@ -445,15 +445,36 @@ export function createLoader(options: {
     }
   };
 
+  // A namespace for an import of CommonJS (or a builtin), as Node's: its
+  // module.exports as the default whatever its __esModule says, and its own
+  // names; marked __esModule for sucrase's interop to take as it is. One
+  // for each exports, once they have loaded.
+  const namespaces = new WeakMap<object, Record<string, unknown>>();
+  const commonNamespace = (exports: unknown, loaded = true): Record<string, unknown> => {
+    const object =
+      exports !== null && (typeof exports === 'object' || typeof exports === 'function');
+    const known = object ? namespaces.get(exports) : undefined;
+    if (known) return known;
+    const out: Record<string, unknown> = Object.create(null);
+    if (object)
+      for (const key of Object.keys(exports)) out[key] = (exports as Record<string, unknown>)[key];
+    out.default = exports;
+    if (!('__esModule' in out)) Object.defineProperty(out, '__esModule', { value: true });
+    if (object && loaded) namespaces.set(exports, out);
+    return out;
+  };
+
   // What require answers for a module: an ES module's namespace, but for
   // CommonJS its "module.exports" export if it has one (Node's
-  // require(esm)); `namespace`: for an ES module's own imports.
-  const value = (module: Module, namespace: boolean) =>
-    !namespace &&
-    module.esm &&
-    Object.prototype.hasOwnProperty.call(module.exports, 'module.exports')
+  // require(esm)); `namespace`: for an ES module's own imports, which take
+  // CommonJS as a namespace.
+  const value = (module: Module, namespace: boolean) => {
+    if (namespace)
+      return module.esm ? module.exports : commonNamespace(module.exports, module.loaded);
+    return module.esm && Object.prototype.hasOwnProperty.call(module.exports, 'module.exports')
       ? (module.exports as Record<string, unknown>)['module.exports']
       : module.exports;
+  };
 
   const load = (file: string, parent: Module | null, namespace = false): unknown => {
     if (file.startsWith('node:')) return builtin(file.slice(5));
@@ -533,26 +554,13 @@ export function createLoader(options: {
     return require;
   };
 
-  // A namespace for import(): an ES module's exports as they are, a
-  // CommonJS module's as its default and its own names.
-  const namespace = (exports: unknown): Record<string, unknown> => {
-    // oxlint-disable-next-line no-underscore-dangle -- the interop's marker.
-    if (exports && typeof exports === 'object' && (exports as { __esModule?: boolean }).__esModule)
-      return exports as Record<string, unknown>;
-    const out: Record<string, unknown> = Object.create(null);
-    if (exports && (typeof exports === 'object' || typeof exports === 'function'))
-      for (const key of Object.keys(exports)) out[key] = (exports as Record<string, unknown>)[key];
-    out.default = exports;
-    return out;
-  };
-
   const importFrom = async (specifier: string, parent: Module | null): Promise<unknown> => {
     const dir = parent?.path ?? process().cwd();
     const file = resolve(String(specifier), dir, parent, undefined, true);
-    const exports = load(file, parent);
+    const exports = load(file, parent, true);
     const module = cache[file];
     if (module?.evaluation) await module.evaluation;
-    return namespace(module ? module.exports : exports);
+    return module ? value(module, true) : commonNamespace(exports);
   };
 
   // import() in a module: held until it settles.

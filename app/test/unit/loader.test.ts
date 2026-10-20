@@ -177,6 +177,62 @@ describe('a method named import', () => {
   });
 });
 
+describe('an import of CommonJS', () => {
+  // Babel's or TypeScript's output: an ES module's exports, as CommonJS.
+  const COMPILED = {
+    'compiled.cjs': `Object.defineProperty(exports, '__esModule', { value: true });
+      exports.default = function f() {}; exports.x = 1;`,
+    'plain.cjs': 'module.exports = function g() {}; module.exports.y = 2;',
+  };
+
+  test('has its module.exports as the default, __esModule or not, as Node', async () => {
+    const { root, loader } = project({
+      ...COMPILED,
+      'main.mjs': `import d, { x } from './compiled.cjs';
+        import * as ns from './compiled.cjs';
+        import g, { y } from './plain.cjs';
+        const dynamic = await import('./compiled.cjs');
+        export const seen = [typeof d, d.x, x, typeof ns.default, dynamic === ns, d === ns.default,
+          typeof g, y, typeof (await import('./plain.cjs')).default];`,
+    });
+    await loader.runMain(`${root}/main.mjs`);
+    expect((loader.cache[`${root}/main.mjs`].exports as { seen: unknown[] }).seen).toEqual([
+      'object',
+      1,
+      1,
+      'object',
+      true,
+      true,
+      'function',
+      2,
+      'function',
+    ]);
+  });
+
+  test('re-exports its names', async () => {
+    const { root, loader } = project({
+      ...COMPILED,
+      'main.mjs': "export * from './compiled.cjs';",
+    });
+    await loader.runMain(`${root}/main.mjs`);
+    const exports = loader.cache[`${root}/main.mjs`].exports as Record<string, unknown>;
+    expect(exports.x).toBe(1);
+    expect(Object.keys(exports)).toEqual(['x']);
+  });
+
+  test("by an ES module's import() keeps an ES module's exports", async () => {
+    const { root, loader } = project({
+      'esm.mjs': 'export default 1; export const z = 3;',
+      'main.mjs': `import d, * as ns from './esm.mjs';
+        export const seen = [d, ns.z, (await import('./esm.mjs')).default];`,
+    });
+    await loader.runMain(`${root}/main.mjs`);
+    expect((loader.cache[`${root}/main.mjs`].exports as { seen: unknown[] }).seen).toEqual([
+      1, 3, 1,
+    ]);
+  });
+});
+
 describe("require.resolve's paths", () => {
   test('resolve a relative request against each, as Node does', async () => {
     const { root, loader } = project({
