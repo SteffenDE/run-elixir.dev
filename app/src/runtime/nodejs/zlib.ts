@@ -182,62 +182,76 @@ type Streamer = {
   flush?(): void;
 };
 
-// A Transform over one of fflate's streams.
-function transform(make: (options?: Options) => Streamer) {
-  return (options?: Options) => {
-    const engine = make(options);
-    const stream = new Transform({
-      transform(chunk: Uint8Array, _encoding: string, done: (error?: Error | null) => void) {
-        try {
-          engine.push(bytes(chunk));
-        } catch (error) {
-          return done(failed(error));
-        }
+// A Transform over one of fflate's streams, as a class named `name`.
+function transform(name: string, make: (options?: Options) => Streamer) {
+  class Zlib extends Transform {
+    declare engine: Streamer;
+    bytesWritten = 0;
+    constructor(options?: Options) {
+      super();
+      this.engine = make(options);
+      this.engine.ondata = (data) => {
+        if (data.length) this.push(buffer(data));
+      };
+    }
+    _transform(chunk: Uint8Array, _encoding: string, done: (error?: Error | null) => void) {
+      try {
+        this.engine.push(bytes(chunk));
+      } catch (error) {
+        return done(failed(error));
+      }
+      done();
+    }
+    _flush(done: (error?: Error | null) => void) {
+      try {
+        this.engine.push(new Uint8Array(0), true);
+      } catch (error) {
+        return done(failed(error));
+      }
+      done();
+    }
+    close(callback?: () => void) {
+      this.destroy();
+      callback?.();
+    }
+    // flush([kind], [callback]): after what is written so far.
+    flush(kind?: number | (() => void), callback?: () => void) {
+      if (typeof kind === 'function') callback = kind;
+      const done = () => callback?.();
+      if (this.writableFinished) return queueMicrotask(done);
+      if (this.writableEnded) return void this.once('end', done);
+      this.write(new Uint8Array(0), () => {
+        this.engine.flush?.();
         done();
-      },
-      flush(done: (error?: Error | null) => void) {
-        try {
-          engine.push(new Uint8Array(0), true);
-        } catch (error) {
-          return done(failed(error));
-        }
-        done();
-      },
-    });
-    engine.ondata = (data) => {
-      if (data.length) stream.push(buffer(data));
-    };
-    return Object.assign(stream, {
-      bytesWritten: 0,
-      close: (callback?: () => void) => {
-        stream.destroy();
-        callback?.();
-      },
-      // flush([kind], [callback]): after what is written so far.
-      flush: (kind?: number | (() => void), callback?: () => void) => {
-        if (typeof kind === 'function') callback = kind;
-        const done = () => callback?.();
-        if (stream.writableFinished) return queueMicrotask(done);
-        if (stream.writableEnded) return void stream.once('end', done);
-        stream.write(new Uint8Array(0), () => {
-          engine.flush?.();
-          done();
-        });
-      },
-      params: (_level: number, _strategy: number, callback?: () => void) => callback?.(),
-      reset() {},
-    });
-  };
+      });
+    }
+    params(_level: number, _strategy: number, callback?: () => void) {
+      callback?.();
+    }
+    reset() {}
+  }
+  Object.defineProperty(Zlib, 'name', { value: name });
+  return Zlib;
 }
 
+const classes = {
+  Gzip: transform('Gzip', (o) => new fflate.Gzip({ level: level(o) })),
+  Gunzip: transform('Gunzip', () => new fflate.Gunzip()),
+  Deflate: transform('Deflate', (o) => new fflate.Zlib({ level: level(o) })),
+  Inflate: transform('Inflate', () => new fflate.Unzlib()),
+  DeflateRaw: transform('DeflateRaw', (o) => new fflate.Deflate({ level: level(o) })),
+  InflateRaw: transform('InflateRaw', () => new fflate.Inflate()),
+  Unzip: transform('Unzip', () => new fflate.Decompress()),
+};
+
 const compressors = {
-  createGzip: transform((o) => new fflate.Gzip({ level: level(o) })),
-  createGunzip: transform(() => new fflate.Gunzip()),
-  createDeflate: transform((o) => new fflate.Zlib({ level: level(o) })),
-  createInflate: transform(() => new fflate.Unzlib()),
-  createDeflateRaw: transform((o) => new fflate.Deflate({ level: level(o) })),
-  createInflateRaw: transform(() => new fflate.Inflate()),
-  createUnzip: transform(() => new fflate.Decompress()),
+  createGzip: (o?: Options) => new classes.Gzip(o),
+  createGunzip: (o?: Options) => new classes.Gunzip(o),
+  createDeflate: (o?: Options) => new classes.Deflate(o),
+  createInflate: (o?: Options) => new classes.Inflate(o),
+  createDeflateRaw: (o?: Options) => new classes.DeflateRaw(o),
+  createInflateRaw: (o?: Options) => new classes.InflateRaw(o),
+  createUnzip: (o?: Options) => new classes.Unzip(o),
 };
 
 const brotli = () => {
@@ -276,13 +290,7 @@ export function createZlib() {
     inflateRaw: later(syncs.inflateRawSync),
     unzip: later(syncs.unzipSync),
     ...compressors,
-    Gzip: compressors.createGzip,
-    Gunzip: compressors.createGunzip,
-    Deflate: compressors.createDeflate,
-    Inflate: compressors.createInflate,
-    DeflateRaw: compressors.createDeflateRaw,
-    InflateRaw: compressors.createInflateRaw,
-    Unzip: compressors.createUnzip,
+    ...classes,
     brotliCompressSync: brotli,
     brotliDecompressSync: brotli,
     brotliCompress: (_input: Input, options?: unknown, callback?: Callback) =>

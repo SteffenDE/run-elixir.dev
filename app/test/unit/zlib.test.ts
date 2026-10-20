@@ -30,6 +30,14 @@ describe('a stream', () => {
   });
 });
 
+test('a stream is made by its class too', () => {
+  const gzip = new zlib.Gzip();
+  expect(gzip).toBeInstanceOf(zlib.Gzip);
+  expect(zlib.createGunzip()).toBeInstanceOf(zlib.Gunzip);
+  expect(zlib.createGunzip()).not.toBeInstanceOf(zlib.Gzip);
+  expect(gzip.constructor.name).toBe('Gzip');
+});
+
 describe('gunzip', () => {
   const two = Buffer.concat([node.gzipSync('hello '), node.gzipSync('world')]);
 
