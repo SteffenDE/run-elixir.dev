@@ -45,6 +45,7 @@ export interface TlsOptions {
   ca?: Pem;
   cert?: Pem;
   key?: Pem;
+  checkServerIdentity?: (host: string, cert: PeerCertificate) => Error | undefined;
 }
 
 // WASI as far as rustls asks: randomness, the clock, no environment, and
@@ -457,6 +458,10 @@ export function createTls(net: Net, runtime: string, env: Record<string, string>
     // Plain HTTP to the gateway's fetch() (no tailnet for port 443): the
     // browser does the TLS, and checks the certificate.
     declare plain: boolean;
+    // The program's own check of the certificate's names, once rustls's
+    // passed it, and what it refuses.
+    declare checkIdentity: (() => Error | undefined) | null;
+    declare rejectUnauthorized: boolean;
 
     constructor(raw: Duplex, host: string, options: TlsOptions) {
       super({ allowHalfOpen: false, decodeStrings: true });
@@ -472,6 +477,11 @@ export function createTls(net: Net, runtime: string, env: Record<string, string>
       this.plain = false;
       raw.once('gateway', (line: string) => (this.plain = line === 'fetch'));
       const reject = options.rejectUnauthorized ?? env.NODE_TLS_REJECT_UNAUTHORIZED !== '0';
+      this.rejectUnauthorized = reject;
+      const check = options.checkServerIdentity;
+      this.checkIdentity = check
+        ? () => check(options.servername || host, this.getPeerCertificate(true))
+        : null;
       // What came before the engine waits for it.
       const early: Uint8Array[] = [];
       const ready = () => {
@@ -526,6 +536,7 @@ export function createTls(net: Net, runtime: string, env: Record<string, string>
       }
       this.flush();
       if (this.connecting && !engine.handshaking) this.secured();
+      if (this.destroyed) return;
       if (plain === null) this.push(null);
       else if (plain.length) this.push(Buffer.from(plain.buffer, plain.byteOffset, plain.length));
     }
@@ -539,6 +550,12 @@ export function createTls(net: Net, runtime: string, env: Record<string, string>
         this.authorized = refused === null;
         this.authorizationError = refused && certificateCode(refused)[0];
         this.alpnProtocol = this.engine.alpn;
+        const refusal = this.authorized ? this.checkIdentity?.() : undefined;
+        if (refusal) {
+          this.authorized = false;
+          this.authorizationError = (refusal as Error & { code?: string }).code ?? refusal.message;
+          if (this.rejectUnauthorized) return void this.destroy(refusal);
+        }
       }
       for (const [chunk, callback] of this.pendingWrites.splice(0)) this.send(chunk, callback);
       this.emit('secureConnect');
