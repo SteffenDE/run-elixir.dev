@@ -12,6 +12,13 @@ function normalizeParts(path: string, absolute: boolean): string {
   return out.join('/');
 }
 
+// A name's extension, as Node's: from its last dot, not its first
+// character, nor the second of '..'.
+function extension(base: string): string {
+  const dot = base.lastIndexOf('.');
+  return dot <= 0 || base === '..' ? '' : base.slice(dot);
+}
+
 // A glob's {a,b} alternatives, each spelled out.
 function braces(pattern: string): string[] {
   const open = pattern.indexOf('{');
@@ -108,28 +115,40 @@ export function createPath(cwd: () => string) {
       while (i < a.length && i < b.length && a[i] === b[i]) i++;
       return [...a.slice(i).map(() => '..'), ...b.slice(i)].join('/');
     },
+    // As Node's: up to the slash before the last name ('/a//b' is '/a/').
     dirname(p: string): string {
       if (!p) return '.';
-      const trimmed = p.replace(/\/+$/, '') || '/';
-      if (trimmed === '/') return '/';
-      const at = trimmed.lastIndexOf('/');
-      if (at === -1) return '.';
-      return at === 0 ? '/' : trimmed.slice(0, at).replace(/\/+$/, '') || '/';
+      let end = -1;
+      let slashes = true;
+      for (let i = p.length - 1; i >= 1; i--) {
+        if (p[i] !== '/') slashes = false;
+        else if (!slashes) {
+          end = i;
+          break;
+        }
+      }
+      if (end === -1) return p[0] === '/' ? '/' : '.';
+      if (p[0] === '/' && end === 1) return '//';
+      return p.slice(0, end);
     },
-    basename(p: string, ext?: string): string {
+    // As Node's: the suffix is cut where it ends the name, or is the path.
+    basename(p: string, suffix?: string): string {
       const base = p.replace(/\/+$/, '').split('/').pop() ?? '';
-      return ext && base !== ext && base.endsWith(ext) ? base.slice(0, -ext.length) : base;
+      if (!suffix || suffix.length > p.length) return base;
+      if (suffix === p) return '';
+      return base !== suffix && base.endsWith(suffix) ? base.slice(0, -suffix.length) : base;
     },
     extname(p: string): string {
-      const base = path.basename(p);
-      const at = base.lastIndexOf('.');
-      return at <= 0 ? '' : base.slice(at);
+      return extension(p.replace(/\/+$/, '').split('/').pop()!);
     },
     parse(p: string) {
       const root = p.startsWith('/') ? '/' : '';
-      const base = path.basename(p);
-      const ext = path.extname(p);
-      const dir = p.includes('/') ? path.dirname(p) : '';
+      const trimmed = p.replace(/(?<=.)\/+$/, '');
+      const at = trimmed.lastIndexOf('/');
+      const base = trimmed.slice(at + 1);
+      // Node's parse('/..') has '.' for its extension.
+      const ext = base === '..' && at === 0 ? '.' : extension(base);
+      const dir = at <= 0 ? root : trimmed.slice(0, at);
       return { root, dir, base, ext, name: ext ? base.slice(0, -ext.length) : base };
     },
     format(parts: {
@@ -140,9 +159,9 @@ export function createPath(cwd: () => string) {
       ext?: string;
     }): string {
       const base =
-        parts.base ??
+        parts.base ||
         `${parts.name ?? ''}${parts.ext ? (parts.ext.startsWith('.') ? '' : '.') + parts.ext : ''}`;
-      const dir = parts.dir ?? parts.root ?? '';
+      const dir = parts.dir || parts.root || '';
       if (!dir) return base;
       return dir === parts.root ? `${dir}${base}` : `${dir}/${base}`;
     },
