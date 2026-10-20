@@ -86,40 +86,59 @@ export function createProcess(options: {
     return io.exit(code);
   };
 
-  // Node's Timeout: ref and unref decide whether it keeps the loop alive.
+  // Node's Timeout: ref and unref decide whether it keeps the loop alive
+  // while it is pending (not once it has fired, until refresh arms it again).
   class Timeout {
-    private release: (() => void) | null;
+    private release: (() => void) | null = null;
+    private referenced = true;
+    private pending = true;
     constructor(
       public id: ReturnType<typeof nativeSetTimeout>,
       private repeat: boolean,
       private restart: () => ReturnType<typeof nativeSetTimeout>,
     ) {
-      this.release = hold();
+      this.update();
+    }
+    private update() {
+      const want = this.referenced && this.pending;
+      if (want) this.release ??= hold();
+      else {
+        this.release?.();
+        this.release = null;
+      }
     }
     ref() {
-      this.release ??= hold();
+      this.referenced = true;
+      this.update();
       return this;
     }
     unref() {
-      this.release?.();
-      this.release = null;
+      this.referenced = false;
+      this.update();
       return this;
     }
     hasRef() {
-      return this.release !== null;
+      return this.referenced;
     }
     refresh() {
       (this.repeat ? nativeClearInterval : nativeClearTimeout)(this.id);
+      timers.delete(Number(this.id));
       this.id = this.restart();
+      timers.set(Number(this.id), this);
+      this.pending = true;
+      this.update();
       return this;
     }
     close() {
       (this.repeat ? nativeClearInterval : nativeClearTimeout)(this.id);
-      this.unref();
+      this.pending = false;
+      this.update();
       return this;
     }
     done() {
-      if (!this.repeat) this.unref();
+      if (this.repeat) return;
+      this.pending = false;
+      this.update();
     }
     [Symbol.toPrimitive]() {
       return Number(this.id);

@@ -86,3 +86,26 @@ describe("the process's exit code", () => {
     expect(await other.end).toBe(4);
   });
 });
+
+describe('a timer that has fired', () => {
+  type Timer = { ref(): Timer; refresh(): Timer; hasRef(): boolean };
+  const later = (timers: Record<string, unknown>, fn: () => void) =>
+    (timers.setTimeout as (fn: () => void, ms: number) => Timer)(fn, 1);
+
+  test('ref holds the process no longer', async () => {
+    const { timers, end } = start();
+    const timer: Timer = later(timers, () => timer.ref());
+    expect(await end).toBe(0);
+    expect(timer.hasRef()).toBe(true);
+  });
+
+  test('refresh runs it again, holding the process meanwhile', async () => {
+    const { timers, end } = start();
+    let runs = 0;
+    const timer: Timer = later(timers, () => {
+      if (++runs < 3) timer.refresh();
+    });
+    expect(await end).toBe(0);
+    expect(runs).toBe(3);
+  });
+});
