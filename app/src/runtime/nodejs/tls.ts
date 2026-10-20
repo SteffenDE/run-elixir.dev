@@ -272,19 +272,175 @@ export function closeAfterEnd(stream: InstanceType<typeof Duplex>): void {
 }
 type Duplex = InstanceType<typeof Duplex>;
 
-// What Node's getPeerCertificate answers, as far as the DER is not parsed:
-// the raw certificate, and its issuer's (detailed).
-const certificate = (chain: Uint8Array[], at = 0, detailed = false): Record<string, unknown> =>
-  chain[at]
-    ? {
-        raw: Buffer.from(chain[at]),
-        subject: {},
-        issuer: {},
-        ...(detailed && chain[at + 1]
-          ? { issuerCertificate: certificate(chain, at + 1, true) }
-          : {}),
+// DER's values in [start, end): each one's tag and where its content is.
+function der(bytes: Uint8Array, start = 0, end = bytes.length) {
+  const out: { tag: number; start: number; end: number }[] = [];
+  for (let at = start; at + 2 <= end;) {
+    const tag = bytes[at];
+    let len = bytes[at + 1];
+    at += 2;
+    if (len & 0x80) {
+      const n = len & 0x7f;
+      len = 0;
+      for (let i = 0; i < n; i++) len = len * 256 + bytes[at++];
+    }
+    out.push({ tag, start: at, end: at + len });
+    at += len;
+  }
+  return out;
+}
+
+// A Name's attributes Node names (several of one: an array).
+const ATTRIBUTES: Record<number, string> = {
+  3: 'CN',
+  6: 'C',
+  7: 'L',
+  8: 'ST',
+  10: 'O',
+  11: 'OU',
+};
+function names(bytes: Uint8Array, name: { start: number; end: number }) {
+  const out: Record<string, string | string[]> = {};
+  for (const set of der(bytes, name.start, name.end))
+    for (const pair of der(bytes, set.start, set.end)) {
+      const [oid, value] = der(bytes, pair.start, pair.end);
+      // 2.5.4.x
+      if (!oid || !value || oid.end - oid.start !== 3) continue;
+      if (bytes[oid.start] !== 0x55 || bytes[oid.start + 1] !== 0x04) continue;
+      const key = ATTRIBUTES[bytes[oid.start + 2]];
+      if (!key) continue;
+      const text = decoder.decode(bytes.subarray(value.start, value.end));
+      const had = out[key];
+      out[key] = had === undefined ? text : [...(Array.isArray(had) ? had : [had]), text];
+    }
+  return out;
+}
+
+// An IPv6 address as one string, whichever way it is written.
+function canonicalIP(ip: string) {
+  try {
+    return ip.includes(':') ? new URL(`http://[${ip}]`).hostname.slice(1, -1) : ip;
+  } catch {
+    return ip;
+  }
+}
+
+// The subjectAltName extension as Node words it.
+function altNames(bytes: Uint8Array, extensions: { start: number; end: number }) {
+  const [list] = der(bytes, extensions.start, extensions.end);
+  for (const extension of list ? der(bytes, list.start, list.end) : []) {
+    const [oid, ...rest] = der(bytes, extension.start, extension.end);
+    // 2.5.29.17
+    const id = bytes.subarray(oid.start, oid.end);
+    if (id.length !== 3 || id[0] !== 0x55 || id[1] !== 0x1d || id[2] !== 0x11) continue;
+    const value = rest.at(-1)!;
+    const [sequence] = der(bytes, value.start, value.end);
+    const out: string[] = [];
+    for (const name of der(bytes, sequence.start, sequence.end)) {
+      const content = bytes.subarray(name.start, name.end);
+      const text = () => decoder.decode(content);
+      if (name.tag === 0x82) out.push(`DNS:${text()}`);
+      else if (name.tag === 0x81) out.push(`email:${text()}`);
+      else if (name.tag === 0x86) out.push(`URI:${text()}`);
+      else if (name.tag === 0x87 && content.length === 4)
+        out.push(`IP Address:${content.join('.')}`);
+      else if (name.tag === 0x87 && content.length === 16) {
+        const groups = [];
+        for (let i = 0; i < 16; i += 2)
+          groups.push(((content[i] << 8) | content[i + 1]).toString(16));
+        out.push(`IP Address:${groups.join(':')}`);
       }
-    : {};
+    }
+    return out.join(', ');
+  }
+  return undefined;
+}
+
+// What Node's getPeerCertificate answers of a DER certificate: the raw
+// one, its subject, issuer and altnames, and its issuer's (detailed).
+export function certificate(chain: Uint8Array[], at = 0, detailed = false): PeerCertificate {
+  const raw = chain[at];
+  if (!raw) return {};
+  const out: PeerCertificate = { raw: Buffer.from(raw), subject: {}, issuer: {} };
+  try {
+    const [cert] = der(raw);
+    const [tbs] = der(raw, cert.start, cert.end);
+    const fields = der(raw, tbs.start, tbs.end);
+    // Its version ([0]) is there but for version 1.
+    const first = fields[0].tag === 0xa0 ? 1 : 0;
+    // Its serial number and signature's algorithm, issuer, validity, subject, key, ...
+    out.issuer = names(raw, fields[first + 2]);
+    out.subject = names(raw, fields[first + 4]);
+    const extensions = fields.slice(first + 6).find((field) => field.tag === 0xa3);
+    const san = extensions && altNames(raw, extensions);
+    if (san !== undefined) out.subjectaltname = san;
+  } catch {
+    // A certificate past parsing: only its raw bytes.
+  }
+  if (detailed && chain[at + 1]) out.issuerCertificate = certificate(chain, at + 1, true);
+  return out;
+}
+
+export interface PeerCertificate {
+  raw?: Uint8Array;
+  subject?: Record<string, string | string[]>;
+  issuer?: Record<string, string | string[]>;
+  subjectaltname?: string;
+  issuerCertificate?: PeerCertificate;
+}
+
+// Whether the host's labels are those of a name the certificate gives
+// (its first label perhaps a wildcard), as Node's check.
+function nameMatches(host: string[], name: string) {
+  const parts = name.replace(/[.]$/, '').toLowerCase().split('.');
+  if (!name || parts.length !== host.length || parts.includes('')) return false;
+  if (parts.some((part) => /[^!-\u007F]/u.test(part))) return false;
+  for (let i = host.length - 1; i > 0; i--) if (host[i] !== parts[i]) return false;
+  const wildcard = parts[0].split('*');
+  if (wildcard.length === 1) return host[0] === parts[0];
+  if (wildcard.length > 2 || parts.length <= 2) return false;
+  const [prefix, suffix] = wildcard;
+  return (
+    prefix.length + suffix.length <= host[0].length &&
+    host[0].startsWith(prefix) &&
+    host[0].endsWith(suffix)
+  );
+}
+
+// Node's tls.checkServerIdentity: undefined when the certificate names the
+// host (its altnames, else its CN), else why not.
+export function checkServerIdentity(hostname: string, cert: PeerCertificate) {
+  const altnames = cert.subjectaltname;
+  const dns: string[] = [];
+  const ips: string[] = [];
+  for (const name of altnames ? altnames.split(', ') : []) {
+    if (name.startsWith('DNS:')) dns.push(name.slice(4));
+    else if (name.startsWith('IP Address:')) ips.push(canonicalIP(name.slice(11)));
+  }
+  const host = String(hostname).replace(/[.]$/, '');
+  const cn = cert.subject?.CN;
+  let reason: string;
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(host) || host.includes(':')) {
+    if (ips.includes(canonicalIP(host))) return undefined;
+    reason = `IP: ${host} is not in the cert's list: ${ips.join(', ')}`;
+  } else if (dns.length || cn) {
+    const parts = host.toLowerCase().split('.');
+    const matches = (name: string) => nameMatches(parts, name);
+    if (dns.length) {
+      if (dns.some(matches)) return undefined;
+      reason = `Host: ${host}. is not in the cert's altnames: ${altnames}`;
+    } else {
+      if (Array.isArray(cn) ? cn.some(matches) : matches(cn!)) return undefined;
+      reason = `Host: ${host}. is not cert's CN: ${cn}`;
+    }
+  } else reason = 'Cert does not contain a DNS name';
+  return Object.assign(new Error(`Hostname/IP does not match certificate's altnames: ${reason}`), {
+    code: 'ERR_TLS_CERT_ALTNAME_INVALID',
+    reason,
+    host,
+    cert,
+  });
+}
 
 export function createTls(net: Net, runtime: string, env: Record<string, string>) {
   // tls.connect's TLSSocket: TLS over `raw`, plaintext for the program.
@@ -529,7 +685,7 @@ export function createTls(net: Net, runtime: string, env: Record<string, string>
     TLSSocket,
     connect,
     createSecureContext: (options: TlsOptions = {}) => ({ context: options }),
-    checkServerIdentity: () => undefined,
+    checkServerIdentity,
     createServer: unavailable('createServer'),
     Server: unavailable('Server'),
     getCiphers: () => [
