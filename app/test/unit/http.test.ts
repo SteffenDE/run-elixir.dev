@@ -82,6 +82,26 @@ describe('a response as the connection ends', () => {
   });
 });
 
+test("an upgrade's connection is its owner's: its error is not the response's", async () => {
+  const { http } = createHttp({ Server: EventEmitter } as never);
+  const socket = connection();
+  const req = http.request({ createConnection: () => socket as never });
+  const [res, upgraded] = await new Promise<[EventEmitter, Duplex]>((resolve) => {
+    req.on('upgrade', (...args: [EventEmitter, Duplex]) => resolve(args));
+    req.end();
+    socket.push(
+      'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n',
+    );
+  });
+  const errors: string[] = [];
+  res.on('error', (error: Error) => errors.push(`res ${error.message}`));
+  req.on('error', (error: Error) => errors.push(`req ${error.message}`));
+  upgraded.on('error', (error: Error) => errors.push(`socket ${error.message}`));
+  upgraded.destroy(new Error('reset'));
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(errors).toEqual(['socket reset']);
+});
+
 test('a response with neither length nor chunks is aborted when its request is destroyed', async () => {
   const { http } = createHttp({ Server: EventEmitter } as never);
   const socket = connection();

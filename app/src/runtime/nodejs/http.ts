@@ -540,8 +540,12 @@ export function createHttp(net: Net) {
           if (status === 101) {
             socket.removeListener('data', ondata);
             this.res = res;
-            if (this.listenerCount('upgrade')) this.emit('upgrade', res, socket, buffer);
-            else socket.destroy();
+            if (!this.listenerCount('upgrade')) return void socket.destroy();
+            // The connection is the upgrade's owner's now, as Node hands it.
+            for (const [event, listener] of Object.entries(listeners))
+              socket.removeListener(event, listener);
+            this.emit('upgrade', res, socket, buffer);
+            this.emit('close');
             return;
           }
           if (status >= 100 && status < 200) {
@@ -574,17 +578,21 @@ export function createHttp(net: Net) {
         this.res!.emit('aborted');
         fail(Object.assign(new Error('aborted'), { code: 'ECONNRESET' }));
       };
-      socket.on('end', () => {
-        if (body) ended(true);
-        else if (!this.res)
-          fail(Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }));
-      });
-      socket.on('error', fail);
-      socket.on('close', () => {
-        ended(false);
-        this.emit('close');
-      });
-      socket.on('timeout', () => this.emit('timeout'));
+      // What the request hears of its connection, until an upgrade.
+      const listeners = {
+        end: () => {
+          if (body) ended(true);
+          else if (!this.res)
+            fail(Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }));
+        },
+        error: fail,
+        close: () => {
+          ended(false);
+          this.emit('close');
+        },
+        timeout: () => this.emit('timeout'),
+      };
+      for (const [event, listener] of Object.entries(listeners)) socket.on(event, listener);
     }
     abort() {
       if (this.aborted) return;
