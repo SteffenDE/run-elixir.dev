@@ -500,15 +500,28 @@ export function createLoader(options: {
         throw new TypeError('The "id" argument must be of type string');
       return load(resolve(request, dir, module, undefined, namespace), module, namespace);
     }) as NodeRequire;
+    // With paths, a relative request resolves against each (the first
+    // that has it), another in their node_modules.
+    const relative = (request: string, paths: string[]) => {
+      for (const p of paths)
+        try {
+          return resolve(request, path.resolve(p), module);
+        } catch (error) {
+          if ((error as ModuleError).code !== 'MODULE_NOT_FOUND') throw error;
+        }
+      throw notFound(request, module);
+    };
     const resolveFn = ((request: string, opts?: { paths?: string[] }) => {
-      const found = opts?.paths
-        ? resolve(
-            request,
-            dir,
-            module,
-            opts.paths.flatMap((p) => nodeModulesPaths(path.resolve(dir, p))),
-          )
-        : resolve(request, dir, module);
+      const found = !opts?.paths
+        ? resolve(request, dir, module)
+        : /^\.\.?(\/|$)/.test(request)
+          ? relative(request, opts.paths)
+          : resolve(
+              request,
+              dir,
+              module,
+              opts.paths.flatMap((p) => nodeModulesPaths(path.resolve(p))),
+            );
       return found.startsWith('node:') && !request.startsWith('node:') ? found.slice(5) : found;
     }) as NodeRequire['resolve'];
     resolveFn.paths = (request: string) =>

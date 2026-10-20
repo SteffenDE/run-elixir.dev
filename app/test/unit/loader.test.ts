@@ -176,3 +176,21 @@ describe('a method named import', () => {
     expect((exports.loaded as { other: boolean }).other).toBe(true);
   });
 });
+
+describe("require.resolve's paths", () => {
+  test('resolve a relative request against each, as Node does', async () => {
+    const { root, loader } = project({
+      'a/x.js': '',
+      'b/y.js': '',
+      'main.js': `const paths = [__dirname + '/a', 'b'];
+        module.exports = [require.resolve('./x', { paths }), require.resolve('./y.js', { paths })];
+        try { require.resolve('./z', { paths }); } catch (e) { module.exports.push(e.code); }`,
+    });
+    await loader.runMain(`${root}/main.js`);
+    expect(loader.cache[`${root}/main.js`].exports).toEqual([
+      `${root}/a/x.js`,
+      `${root}/b/y.js`,
+      'MODULE_NOT_FOUND',
+    ]);
+  });
+});
