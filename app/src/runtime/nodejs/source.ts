@@ -117,6 +117,31 @@ export function pieces(source: string): Piece[] {
   return out;
 }
 
+// `source` with its import() calls as `name`( calls: an import( in its code
+// (not obj.import( ), unless what it opens is followed by { (a method
+// named import, as in a class or an object literal).
+export function renameImportCalls(source: string, name: string): string {
+  const code = pieces(source)
+    .map((piece) => (piece.code ? piece.text : piece.text.replace(/[^\n]/g, ' ')))
+    .join('');
+  const brace = /\s*\{/y;
+  let out = '';
+  let from = 0;
+  for (const match of code.matchAll(/(?<![\w$.])import(\s*)\(/g)) {
+    let depth = 0;
+    let j = match.index + match[0].length - 1;
+    for (; j < code.length; j++) {
+      if (code[j] === '(') depth++;
+      else if (code[j] === ')' && --depth === 0) break;
+    }
+    brace.lastIndex = j + 1;
+    if (brace.test(code)) continue;
+    out += `${source.slice(from, match.index)}${name}`;
+    from = match.index + 'import'.length;
+  }
+  return out + source.slice(from);
+}
+
 // `source` with `rewrite` applied to its code, and a string written right
 // after `exports.` (sucrase's for an export named by a string) indexed.
 export function rewriteCode(source: string, rewrite: (code: string) => string): string {

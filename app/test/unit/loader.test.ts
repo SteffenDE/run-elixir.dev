@@ -144,3 +144,35 @@ describe('an import of a module that awaits at its top level', () => {
     await expect(loader.runMain(`${root}/main.mjs`)).rejects.toThrow('no');
   });
 });
+
+describe('a method named import', () => {
+  const METHODS = `class R { import(x) { return x * 2; } static import(x) { return x * 3; }
+      async import2() {} }
+    class G { get import() { return 1; } }
+    class S { async import(x) { return x; } *[Symbol.iterator]() {} }
+    const o = { import(x) { return x + 1; }, async *import2() {} };
+    const p = { async import (x) /* (a) */ { return x; } };
+    const values = [new R().import(2), R.import(2), new G().import, typeof new S().import, o.import(2), typeof p.import];`;
+
+  test('stays a method in CommonJS', async () => {
+    const { root, loader } = project({
+      'main.js': `${METHODS} module.exports = { values, loaded: import('./other.js') };`,
+      'other.js': 'exports.other = true;',
+    });
+    await loader.runMain(`${root}/main.js`);
+    const exports = loader.cache[`${root}/main.js`].exports as Record<string, unknown>;
+    expect(exports.values).toEqual([4, 6, 1, 'function', 3, 'function']);
+    expect(((await exports.loaded) as { other: boolean }).other).toBe(true);
+  });
+
+  test('stays a method in an ES module', async () => {
+    const { root, loader } = project({
+      'main.mjs': `${METHODS} export { values }; export const loaded = await import('./other.mjs');`,
+      'other.mjs': 'export const other = true;',
+    });
+    await loader.runMain(`${root}/main.mjs`);
+    const exports = loader.cache[`${root}/main.mjs`].exports as Record<string, unknown>;
+    expect(exports.values).toEqual([4, 6, 1, 'function', 3, 'function']);
+    expect((exports.loaded as { other: boolean }).other).toBe(true);
+  });
+});

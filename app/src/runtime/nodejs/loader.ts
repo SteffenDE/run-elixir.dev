@@ -8,7 +8,7 @@
 // import() answers a namespace as Node's does: an ES module's exports, a
 // CommonJS module's as its default and its names.
 import { transform } from 'sucrase';
-import { pieces, rewriteCode } from './source';
+import { pieces, renameImportCalls, rewriteCode } from './source';
 import type { createPath } from './path';
 
 type Path = ReturnType<typeof createPath>;
@@ -357,15 +357,14 @@ export function createLoader(options: {
     // name of its own, which resolves as createRequire(import.meta.url).
     // A module's import() is the loader's. Only code changes, not what its
     // strings and comments say (source.ts).
-    code = rewriteCode(code, (text) => {
-      let out = text.replace(/(^|[^\w$.])import(\s*\()/g, '$1__dynamicImport$2');
-      if (esm)
-        out = out
-          .replace(/\bimport\s*\.\s*meta\b/g, '__importMeta')
-          .replace(/(^|[^\w$.])require(\s*\()/g, '$1__nodeRequire$2')
-          .replaceAll(OWN_REQUIRE, 'require');
-      return out;
-    });
+    code = rewriteCode(renameImportCalls(code, '__dynamicImport'), (text) =>
+      esm
+        ? text
+            .replace(/\bimport\s*\.\s*meta\b/g, '__importMeta')
+            .replace(/(^|[^\w$.])require(\s*\()/g, '$1__nodeRequire$2')
+            .replaceAll(OWN_REQUIRE, 'require')
+        : text,
+    );
     module.esm = esm;
     const meta = {
       url: `file://${file}`,
@@ -590,7 +589,7 @@ export function createLoader(options: {
         '__filename',
         '__dirname',
         '__dynamicImport',
-        `return eval(${JSON.stringify(rewriteCode(code, (text) => text.replace(/(^|[^\w$.])import(\s*\()/g, '$1__dynamicImport$2')))});`,
+        `return eval(${JSON.stringify(rewriteCode(renameImportCalls(code, '__dynamicImport'), (text) => text))});`,
       );
       return fn(module.exports, module.require, module, '[eval]', cwd, (s: string) =>
         dynamicImport(s, module),
