@@ -96,14 +96,15 @@ export function inspect(value: unknown, options: InspectOptions = {}): string {
     }
     if (v === null) return style('null', 'null');
     const object = v as Record<PropertyKey, unknown>;
-    if (typeof object[custom] === 'function')
-      return String(
-        (object[custom] as (d: number, o: unknown, i: unknown) => unknown)(
-          depth - level,
-          options,
-          inspect,
-        ),
+    if (typeof object[custom] === 'function') {
+      // A string as it is, another value inspected; itself, as it is shown.
+      const shown = (object[custom] as (d: number, o: unknown, i: unknown) => unknown)(
+        depth - level,
+        options,
+        inspect,
       );
+      if (shown !== v) return typeof shown === 'string' ? shown : show(shown, level, nested);
+    }
     if (seen.includes(v)) return style('[Circular *1]', 'special');
     if (v instanceof Error) {
       const stack = stackOf(v);
