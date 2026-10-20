@@ -5,7 +5,6 @@
 // SharedArrayBuffers, WebAssembly memories and modules pass as they are
 // (napi-rs's threads share a memory this way).
 import { EventEmitter } from 'events';
-import { lockEnded, lockThread } from '../wasi/shared';
 
 // What a thread starts with, beside the process's own start fields.
 export interface ThreadStart {
@@ -31,6 +30,8 @@ export interface ThreadHost {
   self: ThreadStart | null;
   post: (message: unknown, transfer?: Transferable[]) => void;
 }
+
+let nextThread = 1;
 
 // Node's MessageChannel over the browser's: a port keeps the process
 // alive while it is ref'd, or while something listens for its messages
@@ -184,7 +185,7 @@ export function createThreads(host: ThreadHost) {
       } = {},
     ) {
       super();
-      this.threadId = lockThread(host.shared.lock as SharedArrayBuffer, host.self?.threadId ?? 0);
+      this.threadId = nextThread++;
       const blob = new Blob([`import ${JSON.stringify(host.script)};`], {
         type: 'text/javascript',
       });
@@ -231,8 +232,6 @@ export function createThreads(host: ThreadHost) {
       if (this.exited) return;
       this.exited = true;
       this.thread.terminate();
-      // The process's lock, should the thread (or one of its own) hold it.
-      lockEnded(host.shared.lock as SharedArrayBuffer, this.threadId);
       this.release?.();
       this.release = null;
       this.emit('exit', code);
