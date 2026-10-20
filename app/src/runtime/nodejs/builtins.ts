@@ -352,14 +352,13 @@ export function createBuiltins(deps: {
     readline: () => createReadline().readline,
     'readline/promises': () => createReadline().promises,
     // Stream, with readable-stream's classes on it as Node's has them (and
-    // its own promises, a getter, if it has them).
+    // its own promises, a getter).
     stream: () => {
       const out = stream.Stream as unknown as Record<string, unknown>;
       for (const [key, value] of Object.entries(stream)) if (!(key in out)) out[key] = value;
-      if (!('promises' in out)) out.promises = streamPromises();
       return out;
     },
-    'stream/promises': () => streamPromises(),
+    'stream/promises': () => (stream as unknown as { promises: unknown }).promises,
     'stream/web': () => ({
       ReadableStream,
       WritableStream,
@@ -514,25 +513,6 @@ function on(emitter: EventEmitter, event: string) {
         ? Promise.resolve({ value: queue.shift()!, done: false })
         : new Promise<IteratorResult<unknown[]>>((resolve) => waiting.push(resolve)),
     return: () => Promise.resolve({ value: undefined, done: true }),
-  };
-}
-
-function streamPromises() {
-  const { pipeline, finished } = stream as unknown as Record<
-    string,
-    (...args: unknown[]) => unknown
-  >;
-  return {
-    pipeline: (...streams: unknown[]) =>
-      new Promise((resolve, reject) =>
-        pipeline(...streams, (error: unknown) => (error ? reject(error) : resolve(undefined))),
-      ),
-    finished: (s: unknown, options?: unknown) =>
-      new Promise((resolve, reject) =>
-        finished(s, options ?? {}, (error: unknown) =>
-          error ? reject(error) : resolve(undefined),
-        ),
-      ),
   };
 }
 

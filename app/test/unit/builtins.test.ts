@@ -70,3 +70,36 @@ describe('querystring', () => {
     expect([...(q.unescapeBuffer('a+%41', true) as Uint8Array)]).toEqual([0x61, 0x20, 0x41]);
   });
 });
+
+describe('stream/promises', () => {
+  type Streams = Record<string, new (options: object) => NodeJS.ReadWriteStream>;
+  const pipeline = () =>
+    (builtins()('stream/promises') as { pipeline(...args: unknown[]): Promise<void> }).pipeline;
+
+  test('pipeline takes a trailing options object as options, not a stream', async () => {
+    const { Readable, Writable } = builtins()('stream') as Streams;
+    const written: string[] = [];
+    const source = new Readable({
+      read(this: { push(chunk: unknown): void }) {
+        this.push('a');
+        this.push(null);
+      },
+    });
+    const sink = new Writable({
+      write(chunk: Buffer, _encoding: string, callback: () => void) {
+        written.push(chunk.toString());
+        callback();
+      },
+    });
+    await pipeline()(source, sink, { signal: new AbortController().signal });
+    expect(written).toEqual(['a']);
+  });
+
+  test("pipeline's signal aborts it", async () => {
+    const { Readable, PassThrough } = builtins()('stream') as Streams;
+    const source = new Readable({ read() {} });
+    await expect(
+      pipeline()(source, new PassThrough({}), { signal: AbortSignal.abort() }),
+    ).rejects.toThrow(/abort/i);
+  });
+});
