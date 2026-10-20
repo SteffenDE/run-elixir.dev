@@ -37,6 +37,11 @@ export default defineConfig(({ mode }): UserConfig =>
       }
     : {
         publicDir: false,
+        // The `process` package (readable-stream's nextTick) as the
+        // runtime's own: a Node.js process's nextTick (process-shim.ts).
+        resolve: {
+          alias: [{ find: /^process\/?$/, replacement: runtime('nodejs/process-shim.ts') }],
+        },
         build: {
           // After the app's build, into the same dist/.
           outDir: 'dist',

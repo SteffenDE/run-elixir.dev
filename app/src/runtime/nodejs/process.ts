@@ -173,6 +173,36 @@ export function createProcess(options: {
 
   const encode = (text: string) => new TextEncoder().encode(text);
 
+  // process.nextTick as Node's: one queue, drained whole, what a tick
+  // queues too, before any promise job queued meanwhile. (A microtask
+  // each let promise jobs in between a stream's end, destroy and close,
+  // which readable-stream chains by nextTick: undici saw its socket
+  // destroyed before closed, and opened another instead of reading on.)
+  const ticks: [(...a: unknown[]) => void, unknown[]][] = [];
+  let draining = false;
+  const drain = () => {
+    try {
+      for (let tick = ticks.shift(); tick; tick = ticks.shift()) {
+        try {
+          tick[0](...tick[1]);
+        } catch (error) {
+          queueMicrotask(() => {
+            throw error;
+          });
+        }
+      }
+    } finally {
+      draining = false;
+    }
+  };
+  const nextTick = (fn: (...a: unknown[]) => void, ...args: unknown[]) => {
+    ticks.push([fn, args]);
+    if (!draining) {
+      draining = true;
+      queueMicrotask(drain);
+    }
+  };
+
   // stdout and stderr: what they write goes to the page at once.
   let size = [options.columns, options.rows ?? 24];
   const stream = (fd: number) => {
@@ -366,8 +396,7 @@ export function createProcess(options: {
     reallyExit: (code?: number) => io.exit(Number(code ?? 0)),
     abort: () => end(134),
     kill: () => true,
-    nextTick: (fn: (...a: unknown[]) => void, ...args: unknown[]) =>
-      queueMicrotask(() => fn(...args)),
+    nextTick,
     hrtime,
     uptime: () => (performance.now() - start) / 1000,
     memoryUsage: Object.assign(
