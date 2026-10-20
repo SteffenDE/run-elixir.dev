@@ -2,7 +2,8 @@
 // require(, import(, exports."…") apply to code alone, never to what a
 // string, template, comment or regular expression holds. A scan, not a
 // parse: a / is a regular expression where an operand may start (after an
-// operator, an opening bracket, a keyword such as return), else division.
+// operator, an opening bracket, a keyword such as return, an if's
+// condition), else division.
 
 export interface Piece {
   code: boolean;
@@ -38,16 +39,26 @@ export function pieces(source: string): Piece[] {
     code = '';
     out.push({ code: false, text });
   };
-  // Where a / starts a regular expression: after what can end no operand.
+  // Parentheses open: whether each is an if's, while's, for's or with's;
+  // the last such one closed (its piece, and its place in that code).
+  const parens: boolean[] = [];
+  let control = { piece: -1, at: -1 };
+  // Where a / starts a regular expression: after what can end no operand
+  // (what a comment follows, past it), but not after a ++ or --, and after
+  // an if's condition.
   const regexAllowed = () => {
-    const trimmed = code.replace(/\s+$/, '');
-    const last = trimmed[trimmed.length - 1];
-    if (last === undefined) {
-      const previous = out[out.length - 1];
-      return !previous || !previous.code
-        ? !previous || previous.text.startsWith('//') || previous.text.startsWith('/*')
-        : true;
+    let piece = out.length;
+    let trimmed = code.replace(/\s+$/, '');
+    while (!trimmed) {
+      const previous = out[--piece];
+      if (!previous) return true;
+      if (previous.code) trimmed = previous.text.replace(/\s+$/, '');
+      else if (!previous.text.startsWith('//') && !previous.text.startsWith('/*'))
+        return previous.text.endsWith('${');
     }
+    const last = trimmed[trimmed.length - 1];
+    if (last === ')') return control.piece === piece && control.at === trimmed.length - 1;
+    if (/(\+\+|--)$/.test(trimmed)) return false;
     if (/[(,=:[!&|?{};+\-*%<>~^]/.test(last)) return true;
     const word = /([A-Za-z_$][\w$]*)$/.exec(trimmed)?.[1];
     return word !== undefined && KEYWORDS.has(word) && !/\.\s*[A-Za-z_$][\w$]*$/.test(trimmed);
@@ -109,6 +120,8 @@ export function pieces(source: string): Piece[] {
     } else {
       if (c === '{') depth++;
       else if (c === '}') depth--;
+      else if (c === '(') parens.push(/(?<![\w$.])(if|while|for(\s+await)?|with)\s*$/.test(code));
+      else if (c === ')' && parens.pop()) control = { piece: out.length, at: code.length };
       code += c;
       i++;
     }
