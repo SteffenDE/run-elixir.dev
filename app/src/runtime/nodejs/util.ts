@@ -264,8 +264,8 @@ export function promisify(fn: (...args: unknown[]) => void) {
   if (typeof own === 'function') return own;
   return function (this: unknown, ...args: unknown[]) {
     return new Promise((resolve, reject) => {
-      fn.call(this, ...args, (error: unknown, ...values: unknown[]) =>
-        error ? reject(error) : resolve(values.length > 1 ? values : values[0]),
+      fn.call(this, ...args, (error: unknown, value: unknown) =>
+        error ? reject(error) : resolve(value),
       );
     });
   };
