@@ -272,13 +272,13 @@ export class Interface extends EventEmitter {
     }
   }
 
+  // A line: a question's answer, else 'line' (as Node, not both).
   private emitLine(line: string) {
     if (this.asked) {
       const answer = this.asked;
       this.asked = null;
       answer(line);
-    }
-    this.emit('line', line);
+    } else this.emit('line', line);
   }
 
   // The line from `from` on, the caret at `cursor`, as typed.
