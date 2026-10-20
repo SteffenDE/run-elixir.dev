@@ -135,7 +135,7 @@ describe('assert', () => {
   };
   const assert = () => builtins()('assert') as Assert;
 
-  test.skip('throws takes a string as its message', async () => {
+  test('throws takes a string as its message', async () => {
     const a = assert();
     a.throws(() => {
       throw new Error('x');

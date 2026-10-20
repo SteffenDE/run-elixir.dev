@@ -937,6 +937,20 @@ function createAssert() {
       });
     return false;
   };
+  // throws' and rejects' failure: what was missing, of which class, and
+  // the message if there is one.
+  const missed = (kind: string, operator: string, expected: unknown, message: unknown) => {
+    const name = typeof expected === 'function' ? (expected as { name: string }).name : '';
+    const text = `Missing expected ${kind}${name ? ` (${name})` : ''}`;
+    if (message === undefined) fail(undefined, `${text}.`, undefined, expected, operator);
+    fail(
+      message instanceof Error ? message : `${text}: ${message}`,
+      '',
+      undefined,
+      expected,
+      operator,
+    );
+  };
   const ok = (value: unknown, message?: unknown) => {
     if (!value)
       fail(
@@ -1030,19 +1044,14 @@ function createAssert() {
         );
     },
     throws: (fn: () => unknown, expected?: unknown, message?: unknown) => {
+      if (typeof expected === 'string') [expected, message] = [undefined, expected];
       try {
         fn();
       } catch (error) {
         if (!matches(error, expected)) throw error;
         return;
       }
-      fail(
-        typeof expected === 'string' ? expected : message,
-        'Missing expected exception.',
-        undefined,
-        expected,
-        'throws',
-      );
+      missed('exception', 'throws', expected, message);
     },
     doesNotThrow: (fn: () => unknown) => {
       fn();
@@ -1052,19 +1061,14 @@ function createAssert() {
       expected?: unknown,
       message?: unknown,
     ) => {
+      if (typeof expected === 'string') [expected, message] = [undefined, expected];
       try {
         await (typeof promise === 'function' ? promise() : promise);
       } catch (error) {
         if (!matches(error, expected)) throw error;
         return;
       }
-      fail(
-        typeof expected === 'string' ? expected : message,
-        'Missing expected rejection.',
-        undefined,
-        expected,
-        'rejects',
-      );
+      missed('rejection', 'rejects', expected, message);
     },
     doesNotReject: async (promise: Promise<unknown> | (() => Promise<unknown>)) => {
       await (typeof promise === 'function' ? promise() : promise);
