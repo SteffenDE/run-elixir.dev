@@ -1,9 +1,12 @@
 // crypto's hashes, synchronous as Node's are (WebCrypto's digest is not):
 // createHash, createHmac and hash, by @noble/hashes.
 import { Buffer } from './buffer';
+import * as streams from 'readable-stream';
 import { hmac } from '@noble/hashes/hmac.js';
 import { md5, ripemd160, sha1 } from '@noble/hashes/legacy.js';
 import { sha224, sha256, sha384, sha512 } from '@noble/hashes/sha2.js';
+
+const { Transform } = streams as typeof import('node:stream');
 
 interface State {
   update(data: Uint8Array): unknown;
@@ -46,13 +49,23 @@ const output = (digest: Uint8Array, encoding?: BufferEncoding) => {
   return encoding && encoding !== ('buffer' as BufferEncoding) ? buffer.toString(encoding) : buffer;
 };
 
-// A hash or HMAC under way: update() and then one digest().
-class Hash {
+// A hash or HMAC under way: update() and then one digest(). As a stream,
+// what is written is hashed, and the digest is read at its end.
+class Hash extends Transform {
   declare state: State;
   declare done: boolean;
   constructor(state: State) {
+    super();
     this.state = state;
     this.done = false;
+  }
+  _transform(chunk: Uint8Array, _encoding: string, callback: (error?: Error | null) => void) {
+    this.state.update(bytes(chunk));
+    callback();
+  }
+  _flush(callback: (error?: Error | null) => void) {
+    this.push(this.digest());
+    callback();
   }
   update(data: string | ArrayBufferView, encoding?: BufferEncoding) {
     if (this.done)
@@ -74,17 +87,6 @@ class Hash {
   }
   copy() {
     return new Hash(this.state.clone());
-  }
-  // As a stream: written data is hashed, read() gives the digest.
-  write(data: string | ArrayBufferView, encoding?: BufferEncoding) {
-    this.update(data, encoding);
-    return true;
-  }
-  end(data?: string | ArrayBufferView, encoding?: BufferEncoding) {
-    if (data !== undefined) this.update(data, encoding);
-  }
-  read() {
-    return this.done ? null : this.digest();
   }
 }
 
