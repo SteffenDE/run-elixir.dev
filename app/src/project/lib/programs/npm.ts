@@ -217,6 +217,18 @@ function hides(
   return false;
 }
 
+// A package's peers, but the optional ones.
+const peers = (manifest: Manifest) =>
+  Object.fromEntries(
+    Object.entries(manifest.peerDependencies ?? {}).filter(
+      ([name]) => !manifest.peerDependenciesMeta?.[name]?.optional,
+    ),
+  );
+
+// The package a location is in ('' for the project's).
+const parentOf = (location: string) =>
+  location.slice(0, location.lastIndexOf('node_modules/')).replace(/\/$/, '');
+
 interface Want {
   from: string;
   name: string;
@@ -284,11 +296,7 @@ async function resolveTree(pkg: PackageJson, lock: Lock | null, warn: (text: str
         else blocked = i;
         break;
       }
-      if (found) {
-        found.dev &&= w.dev;
-        found.optional &&= w.optional;
-        continue;
-      }
+      if (found) continue;
       // Another version in the wanting package's own node_modules, which
       // was wanted there first: it stays (a peer's want warned of, as npm
       // --legacy-peer-deps would, not npm's ERESOLVE error).
@@ -340,16 +348,42 @@ async function resolveTree(pkg: PackageJson, lock: Lock | null, warn: (text: str
       want(location, manifest.dependencies, w.dev, w.optional);
       want(location, manifest.optionalDependencies, w.dev, true);
       want(location, wasmSibling(manifest) ?? undefined, w.dev, true);
-      const peers = Object.fromEntries(
-        Object.entries(manifest.peerDependencies ?? {}).filter(
-          ([name]) => !manifest.peerDependenciesMeta?.[name]?.optional,
-        ),
-      );
       // A peer is wanted beside its package, from its parent.
-      const parent = location.slice(0, location.lastIndexOf('node_modules/')).replace(/\/$/, '');
-      want(parent, peers, w.dev, w.optional, `${manifest.name}@${manifest.version}`);
+      want(
+        parentOf(location),
+        peers(manifest),
+        w.dev,
+        w.optional,
+        `${manifest.name}@${manifest.version}`,
+      );
     }
   }
+  // Dev or optional: what only the project's devDependencies (optional
+  // ones) lead to, by every way to it.
+  for (const p of tree.values()) p.dev = p.optional = true;
+  const reach = (
+    from: string,
+    deps: Record<string, string> | null | undefined,
+    dev: boolean,
+    optional: boolean,
+  ) => {
+    for (const name of Object.keys(deps ?? {})) {
+      const p = lookups(from, name)
+        .map((at) => tree.get(at))
+        .find(Boolean);
+      if (!p || !((p.dev && !dev) || (p.optional && !optional))) continue;
+      p.dev &&= dev;
+      p.optional &&= optional;
+      const m = p.manifest;
+      reach(p.location, m.dependencies, p.dev, p.optional);
+      reach(p.location, m.optionalDependencies, p.dev, true);
+      reach(p.location, wasmSibling(m), p.dev, true);
+      reach(parentOf(p.location), peers(m), p.dev, p.optional);
+    }
+  };
+  reach('', pkg.dependencies, false, false);
+  reach('', pkg.devDependencies, true, false);
+  reach('', pkg.optionalDependencies, false, true);
   return tree;
 }
 

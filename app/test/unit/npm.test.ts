@@ -192,6 +192,25 @@ describe('npm install', () => {
     expect(await installed(fs)).toEqual({ 'node_modules/p4-ts5': '5.1.0' });
   });
 
+  test('what a dependency leads to is not dev, however it was found first', async () => {
+    const { fs } = registry([
+      { name: 'p5-c', version: '1.0.0', dependencies: { 'p5-e': '1' } },
+      { name: 'p5-e', version: '1.0.0' },
+      { name: 'p5-b', version: '1.0.0', dependencies: { 'p5-c': '1' } },
+      { name: 'p5-a', version: '1.0.0', dependencies: { 'p5-d': '1' } },
+      { name: 'p5-d', version: '1.0.0', dependencies: { 'p5-c': '1' } },
+    ]);
+    const pkg = { dependencies: { 'p5-a': '1.0.0' }, devDependencies: { 'p5-b': '1.0.0' } };
+    await npm(fs, pkg, 'install');
+    expect(await installed(fs)).toEqual({
+      'node_modules/p5-a': '1.0.0',
+      'node_modules/p5-b': '1.0.0 dev',
+      'node_modules/p5-c': '1.0.0',
+      'node_modules/p5-d': '1.0.0',
+      'node_modules/p5-e': '1.0.0',
+    });
+  });
+
   test('a request splits at the @ after its name', () => {
     expect(splitRequest('@s/a@1.2')).toEqual(['@s/a', '1.2']);
     expect(splitRequest('@s/a')).toEqual(['@s/a', 'latest']);
