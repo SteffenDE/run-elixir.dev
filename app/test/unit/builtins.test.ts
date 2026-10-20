@@ -150,7 +150,7 @@ describe('assert', () => {
     );
   });
 
-  test.skip('deepEqual compares Dates, Maps, Sets, RegExps and Errors, loosely', () => {
+  test('deepEqual compares Dates, Maps, Sets, RegExps and Errors, loosely', () => {
     const a = assert();
     a.deepEqual(new Date(1), new Date(1));
     a.deepEqual(new Set([1]), new Set(['1']));

@@ -906,10 +906,37 @@ function createAssert() {
     error.generatedMessage = message === undefined;
     throw error;
   };
+  // assert.deepEqual's: == for primitives; for objects, a Date's time, a
+  // RegExp's source and flags, an Error's name and message, a Map's and a
+  // Set's entries (by ==, deeply), and their own keys.
   const looseEqual = (a: unknown, b: unknown): boolean => {
     // oxlint-disable-next-line eqeqeq -- assert.equal is ==.
     if (a == b) return true;
     if (typeof a !== 'object' || typeof b !== 'object' || !a || !b) return false;
+    if (Array.isArray(a) !== Array.isArray(b)) return false;
+    for (const kind of [Date, RegExp, Error, Map, Set])
+      if (a instanceof kind !== b instanceof kind) return false;
+    if (a instanceof Date && a.getTime() !== (b as Date).getTime()) return false;
+    if (a instanceof RegExp && String(a) !== String(b)) return false;
+    if (a instanceof Error && (a.name !== (b as Error).name || a.message !== (b as Error).message))
+      return false;
+    if (a instanceof Map) {
+      const other = b as Map<unknown, unknown>;
+      if (a.size !== other.size) return false;
+      for (const [key, value] of a)
+        if (
+          other.has(key)
+            ? !looseEqual(value, other.get(key))
+            : ![...other].some(([k, v]) => looseEqual(key, k) && looseEqual(value, v))
+        )
+          return false;
+    }
+    if (a instanceof Set) {
+      const other = b as Set<unknown>;
+      if (a.size !== other.size) return false;
+      for (const item of a)
+        if (!other.has(item) && ![...other].some((x) => looseEqual(item, x))) return false;
+    }
     const ka = Object.keys(a);
     return (
       ka.length === Object.keys(b).length &&
