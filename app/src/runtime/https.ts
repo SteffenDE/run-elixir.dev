@@ -122,8 +122,9 @@ function dechunk(bytes: Uint8Array): { body: Uint8Array<ArrayBuffer>; used: numb
   for (;;) {
     const line = indexOf(bytes, [13, 10], at);
     if (line < 0) return null;
-    const size = parseInt(decoder.decode(bytes.subarray(at, line)).split(';')[0], 16);
-    if (Number.isNaN(size)) throw new Error('bad chunk size');
+    const field = decoder.decode(bytes.subarray(at, line)).split(';')[0].trim();
+    if (!/^[0-9a-f]+$/i.test(field)) throw new Error('a malformed chunked body');
+    const size = parseInt(field, 16);
     at = line + 2;
     if (size === 0) {
       // No trailer: its empty line; else the trailer's end.
@@ -256,7 +257,9 @@ function byFetch(
         body = whole.body;
         used = end + 4 + whole.used;
       } else {
-        const length = Number(header('content-length') ?? 0);
+        const field = header('content-length') ?? '0';
+        if (!/^\d+$/.test(field)) throw new Error('a malformed Content-Length');
+        const length = Number(field);
         if (rest.length < length) return null;
         body = rest.slice(0, length);
         used = end + 4 + length;
@@ -268,9 +271,9 @@ function byFetch(
       let request;
       try {
         request = parse();
-      } catch {
+      } catch (error) {
         done = true;
-        return failed(connection, 400, 'Bad Request', 'playground: a malformed chunked body\n');
+        return failed(connection, 400, 'Bad Request', `playground: ${(error as Error).message}\n`);
       }
       if (!request) {
         if (ended) {

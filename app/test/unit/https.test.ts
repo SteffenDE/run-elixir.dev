@@ -3,8 +3,8 @@ import { httpsByFetch } from '../../src/runtime/https';
 
 // The gateway's answer to `request`, when the site's fetch() answers
 // `response`: what it wrote after its first line.
-async function gateway(request: string, response: Response) {
-  vi.stubGlobal('fetch', async () => response);
+async function gateway(request: string, response: Response | (() => Promise<Response>)) {
+  vi.stubGlobal('fetch', response instanceof Response ? async () => response : response);
   let written = '';
   const connection = {
     write: (bytes: Uint8Array) => (written += new TextDecoder().decode(bytes)),
@@ -42,5 +42,29 @@ describe("the gateway's answer", () => {
       new Response('no', { status: 404 }),
     );
     expect(answer).toMatch(/^HTTP\/1\.1 404 Not Found\r\n/);
+  });
+
+  test.each(['abc', '-5', '1.5'])(
+    'to a Content-Length of %s is 400, fetched not',
+    async (length) => {
+      const fetched = vi.fn(async () => new Response(null));
+      const answer = await gateway(
+        `POST /form HTTP/1.1\r\nHost: example.com\r\nContent-Length: ${length}\r\n\r\nbody`,
+        fetched,
+      );
+      expect(answer).toMatch(/^HTTP\/1\.1 400 Bad Request\r\n/);
+      expect(fetched).not.toHaveBeenCalled();
+    },
+  );
+
+  test.each(['-5', 'zz'])('to a chunk size of %s is 400, fetched not', async (size) => {
+    const fetched = vi.fn(async () => new Response(null));
+    const answer = await gateway(
+      'POST /form HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: chunked\r\n\r\n' +
+        `${size}\r\nbody\r\n0\r\n\r\n`,
+      fetched,
+    );
+    expect(answer).toMatch(/^HTTP\/1\.1 400 Bad Request\r\n/);
+    expect(fetched).not.toHaveBeenCalled();
   });
 });
