@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import { createChildProcess } from '../../src/runtime/nodejs/child';
 
 type Spawn = { id: number; shared?: SharedArrayBuffer };
@@ -7,9 +7,11 @@ type Spawn = { id: number; shared?: SharedArrayBuffer };
 // `output` and `code`: at once to a synchronous one, else when asked.
 function children(output: string, code: number) {
   const spawned: Spawn[] = [];
+  const posted: { op: string }[] = [];
   const bytes = new TextEncoder().encode(output);
   const post = (message: unknown) => {
     const m = message as Spawn & { op: string };
+    posted.push(m);
     if (m.op !== 'spawn') return;
     spawned.push(m);
     if (!m.shared) return;
@@ -30,7 +32,7 @@ function children(output: string, code: number) {
       receive({ kind: 'child', op: 'exit', id, code });
     }
   };
-  return { module, answer };
+  return { module, answer, posted };
 }
 
 type Done = (error: (Error & { code?: unknown }) | null, stdout: unknown) => void;
@@ -72,5 +74,23 @@ describe('child_process', () => {
     expect(Buffer.isBuffer(await run({ encoding: 'buffer' }))).toBe(true);
     expect(await run({})).toBe('hi\n');
     expect(await run({ encoding: 'hex' })).toBe('68690a');
+  });
+
+  test("a child's timeout and abort signal hold nothing once it has exited", async () => {
+    vi.useFakeTimers();
+    try {
+      const { module, answer, posted } = children('', 0);
+      const abort = new AbortController();
+      const done = new Promise((resolve) =>
+        module.exec('ls', { timeout: 60000, signal: abort.signal }, resolve),
+      );
+      answer();
+      await done;
+      expect(vi.getTimerCount()).toBe(0);
+      abort.abort();
+      expect(posted.filter(({ op }) => op === 'kill')).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

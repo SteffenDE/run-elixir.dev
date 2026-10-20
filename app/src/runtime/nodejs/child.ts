@@ -95,6 +95,7 @@ export function createChildProcess(
     declare connected: boolean;
     // The start of its output (notFound).
     declare said: string;
+    declare unwatch: () => void;
 
     constructor(file: string, args: string[], options: SpawnOptions) {
       super();
@@ -146,9 +147,15 @@ export function createChildProcess(
         Object.entries(options.env ?? own.env).filter(([, v]) => v !== undefined),
       ) as Record<string, string>;
       post({ kind: 'child', op: 'spawn', id: this.id, line, cwd: String(cwd), env });
-      options.signal?.addEventListener('abort', () => this.kill('SIGTERM'), { once: true });
-      if (options.timeout)
-        setTimeout(() => this.exitCode === null && this.kill('SIGTERM'), options.timeout);
+      // Its abort signal and timeout, which hold nothing once it has exited.
+      const { signal, timeout } = options;
+      const abort = () => this.kill('SIGTERM');
+      signal?.addEventListener('abort', abort, { once: true });
+      const timer = timeout ? setTimeout(abort, timeout) : undefined;
+      this.unwatch = () => {
+        signal?.removeEventListener('abort', abort);
+        clearTimeout(timer);
+      };
       queueMicrotask(() => this.emit('spawn'));
       this.shell = Boolean(options.shell);
     }
@@ -163,6 +170,7 @@ export function createChildProcess(
 
     exited(code: number) {
       children.delete(this.id);
+      this.unwatch();
       // The loop is held until 'close', which may wait for its stdout's end.
       const release = () => {
         this.release?.();
