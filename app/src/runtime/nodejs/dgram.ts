@@ -40,8 +40,6 @@ const bytesOf = (data: Bytes | Bytes[]): Uint8Array => {
     return out;
   }
   if (typeof data === 'string') return new TextEncoder().encode(data);
-  if (data instanceof DataView)
-    return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
   return new Uint8Array(data.buffer, data.byteOffset, data.byteLength).slice();
 };
 

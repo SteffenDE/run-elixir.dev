@@ -47,3 +47,13 @@ describe('a send', () => {
     expect(sent.map(({ address, port }) => `${address}:${port}`)).toEqual(['10.0.0.1:53']);
   });
 });
+
+test('a DataView is sent as it was when sent', async () => {
+  const { module, sent } = dgram();
+  const socket = module.createSocket('udp4');
+  const view = new DataView(new Uint8Array([1, 2, 3]).buffer);
+  const done = new Promise((resolve) => socket.send(view, 53, 'example.com', resolve));
+  view.setUint8(0, 9);
+  await done;
+  expect([...sent[0].bytes]).toEqual([1, 2, 3]);
+});
