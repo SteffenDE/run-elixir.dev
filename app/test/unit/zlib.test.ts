@@ -14,6 +14,22 @@ function thrown(f: () => unknown) {
   return 'nothing';
 }
 
+describe('a stream', () => {
+  test('flush gives what is written so far, then calls back', async () => {
+    for (const kind of [[], [node.constants.Z_SYNC_FLUSH]]) {
+      const gzip = zlib.createGzip();
+      gzip.write('abc');
+      const out = await new Promise<Buffer>((resolve) =>
+        (gzip.flush as (...a: unknown[]) => void)(...kind, () => resolve(gzip.read())),
+      );
+      const inflated = node.inflateRawSync(out.subarray(10), {
+        finishFlush: node.constants.Z_SYNC_FLUSH,
+      });
+      expect(inflated.toString()).toBe('abc');
+    }
+  });
+});
+
 describe('gunzip', () => {
   const two = Buffer.concat([node.gzipSync('hello '), node.gzipSync('world')]);
 

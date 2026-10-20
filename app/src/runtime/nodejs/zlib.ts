@@ -178,6 +178,8 @@ const later =
 type Streamer = {
   push(chunk: Uint8Array, final?: boolean): void;
   ondata: (data: Uint8Array, final: boolean) => void;
+  // A compressor's: what it holds, out now.
+  flush?(): void;
 };
 
 // A Transform over one of fflate's streams.
@@ -211,7 +213,17 @@ function transform(make: (options?: Options) => Streamer) {
         stream.destroy();
         callback?.();
       },
-      flush: (_kind?: number, callback?: () => void) => callback?.(),
+      // flush([kind], [callback]): after what is written so far.
+      flush: (kind?: number | (() => void), callback?: () => void) => {
+        if (typeof kind === 'function') callback = kind;
+        const done = () => callback?.();
+        if (stream.writableFinished) return queueMicrotask(done);
+        if (stream.writableEnded) return void stream.once('end', done);
+        stream.write(new Uint8Array(0), () => {
+          engine.flush?.();
+          done();
+        });
+      },
       params: (_level: number, _strategy: number, callback?: () => void) => callback?.(),
       reset() {},
     });
