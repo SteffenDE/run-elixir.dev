@@ -9,7 +9,9 @@
 // sets itself (Host, User-Agent, Cookie, Accept-Encoding) and response
 // headers the site does not expose, follows redirects itself, and
 // decompresses: the answer is chunked, without Content-Encoding. A
-// connection carries one request and closes after its answer.
+// connection carries one request after another (keep-alive, as a server's),
+// and closes after an answer when the request said so (Connection: close),
+// when the node ends it, or after an error's answer.
 //
 // Or "tcp" through a tunnel (Tailscale, docs/tailscale.md): a TCP
 // connection to NAME:PORT, over which the node does TLS itself (its own
@@ -67,8 +69,9 @@ function concat(a: Uint8Array, b: Uint8Array): Uint8Array<ArrayBuffer> {
   return out;
 }
 
-// A chunked body's bytes, or null until it is all there.
-function dechunk(bytes: Uint8Array): Uint8Array<ArrayBuffer> | null {
+// A chunked body's bytes and how many it took (through the last chunk
+// and its trailer), or null until it is all there.
+function dechunk(bytes: Uint8Array): { body: Uint8Array<ArrayBuffer>; used: number } | null {
   const parts: Uint8Array[] = [];
   let at = 0;
   for (;;) {
@@ -77,7 +80,13 @@ function dechunk(bytes: Uint8Array): Uint8Array<ArrayBuffer> | null {
     const size = parseInt(decoder.decode(bytes.subarray(at, line)).split(';')[0], 16);
     if (Number.isNaN(size)) throw new Error('bad chunk size');
     at = line + 2;
-    if (size === 0) return parts.reduce<Uint8Array<ArrayBuffer>>(concat, new Uint8Array(0));
+    if (size === 0) {
+      // No trailer: its empty line; else the trailer's end.
+      const end = bytes[at] === 13 && bytes[at + 1] === 10 ? at + 2 : indexOf(bytes, HEAD_END, at);
+      if (end < 0) return null;
+      const used = end === at + 2 ? end : end + 4;
+      return { body: parts.reduce<Uint8Array<ArrayBuffer>>(concat, new Uint8Array(0)), used };
+    }
     if (at + size + 2 > bytes.length) return null;
     parts.push(bytes.subarray(at, at + size));
     at += size + 2;
@@ -90,8 +99,12 @@ function head(
   reason: string,
   headers: [string, string][],
   chunked: boolean,
+  close = true,
 ): void {
-  const lines = [`HTTP/1.1 ${status} ${reason}`, 'connection: close'];
+  const lines = [
+    `HTTP/1.1 ${status} ${reason}`,
+    close ? 'connection: close' : 'connection: keep-alive',
+  ];
   if (chunked) lines.push('transfer-encoding: chunked');
   else lines.push('content-length: 0');
   for (const [name, value] of headers) lines.push(`${name}: ${value}`);
@@ -162,7 +175,8 @@ export function httpsByFetch({
   };
 }
 
-// The gateway's fetch(): each request on the connection, answered.
+// The gateway's fetch(): each request on the connection, answered, one
+// after another; what comes while one is answered waits its turn.
 function byFetch(
   onrequest: (method: string, url: string) => void,
   onblocked: (url: string) => void,
@@ -170,12 +184,13 @@ function byFetch(
   return (connection, { host, port }) => {
     say(connection, 'fetch');
     let buffer = new Uint8Array(0);
-    let answered = false;
-    connection.ondata = async (bytes) => {
-      if (answered) return;
-      buffer = concat(buffer, bytes);
+    let busy = false;
+    let ended = false;
+    let done = false;
+    // The next request, if it has come whole: its parts, and where it ends.
+    const parse = () => {
       const end = indexOf(buffer, HEAD_END);
-      if (end < 0) return;
+      if (end < 0) return null;
       const lines = decoder.decode(buffer.subarray(0, end)).split('\r\n');
       const [method, target] = lines[0].split(' ');
       const headers: [string, string][] = [];
@@ -185,23 +200,42 @@ function byFetch(
           headers.push([line.slice(0, colon).trim().toLowerCase(), line.slice(colon + 1).trim()]);
       }
       const header = (name: string) => headers.find(([key]) => key === name)?.[1];
-      let body = buffer.subarray(end + 4);
+      const rest = buffer.subarray(end + 4);
+      let body: Uint8Array<ArrayBuffer>;
+      let used: number;
       if (header('transfer-encoding')?.toLowerCase().includes('chunked')) {
-        let whole;
-        try {
-          whole = dechunk(body);
-        } catch {
-          answered = true;
-          return failed(connection, 400, 'Bad Request', 'playground: a malformed chunked body\n');
-        }
-        if (!whole) return;
-        body = whole;
+        const whole = dechunk(rest);
+        if (!whole) return null;
+        body = whole.body;
+        used = end + 4 + whole.used;
       } else {
         const length = Number(header('content-length') ?? 0);
-        if (body.length < length) return;
-        body = body.subarray(0, length);
+        if (rest.length < length) return null;
+        body = rest.slice(0, length);
+        used = end + 4 + length;
       }
-      answered = true;
+      return { method, target, headers, header, body, used };
+    };
+    const next = async () => {
+      if (busy || done) return;
+      let request;
+      try {
+        request = parse();
+      } catch {
+        done = true;
+        return failed(connection, 400, 'Bad Request', 'playground: a malformed chunked body\n');
+      }
+      if (!request) {
+        if (ended) {
+          done = true;
+          connection.end();
+        }
+        return;
+      }
+      busy = true;
+      buffer = buffer.slice(request.used);
+      const { method, target, headers, header, body } = request;
+      const close = header('connection')?.toLowerCase() === 'close';
       const path = target.replace(/^https?:\/\/[^/]+/, '');
       const url = `https://${host}${port === 443 ? '' : `:${port}`}${path}`;
       onrequest(method, url);
@@ -218,6 +252,7 @@ function byFetch(
         });
       } catch (error) {
         onblocked(url);
+        done = true;
         return failed(
           connection,
           502,
@@ -231,22 +266,38 @@ function byFetch(
         if (!SKIP_RESPONSE.has(name)) kept.push([name, value]);
       });
       const empty = method === 'HEAD' || [204, 304].includes(response.status) || !response.body;
-      head(connection, response.status, response.statusText || 'OK', kept, !empty);
+      head(connection, response.status, response.statusText || 'OK', kept, !empty, close);
       if (!empty) {
         try {
           const reader = response.body!.getReader();
           for (;;) {
-            const { done, value } = await reader.read();
-            if (done) break;
+            const { done: read, value } = await reader.read();
+            if (read) break;
             chunk(connection, value);
           }
         } catch {
           // The body broke off: the node sees the connection end early.
+          done = true;
           return connection.end();
         }
         connection.write(encoder.encode('0\r\n\r\n'));
       }
-      connection.end();
+      busy = false;
+      if (close) {
+        done = true;
+        return connection.end();
+      }
+      void next();
+    };
+    connection.ondata = (bytes) => {
+      if (done) return;
+      buffer = concat(buffer, bytes);
+      void next();
+    };
+    // The node ended its side: after what it asked is answered, this one.
+    connection.onend = () => {
+      ended = true;
+      void next();
     };
   };
 }
