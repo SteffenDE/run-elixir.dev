@@ -53,6 +53,36 @@ test('isDeepStrictEqual as Node', () => {
   for (const [a, b, expected] of pairs) expect([a, b, equal(a, b)]).toEqual([a, b, expected]);
 });
 
+test('format as Node', () => {
+  class Named {
+    toString() {
+      return 'T';
+    }
+  }
+  class Plain {
+    a = 1;
+  }
+  const cases: [string, unknown, string][] = [
+    ['%s', { a: { b: { c: 1 } } }, '{ a: [Object] }'],
+    ['%s', [1, [2, [3]]], '[ 1, [Array] ]'],
+    ['%s', -0, '-0'],
+    ['%s', { toString: () => 'T' }, 'T'],
+    ['%s', new Named(), 'T'],
+    ['%s', new Plain(), 'Plain { a: 1 }'],
+    ['%s', { [Symbol.toPrimitive]: () => 'P' }, 'P'],
+    ['%s', new Date(0), '1970-01-01T00:00:00.000Z'],
+    ['%s', Symbol('x'), 'Symbol(x)'],
+    ['%d', Symbol('x'), 'NaN'],
+    ['%i', Symbol('x'), 'NaN'],
+    ['%f', Symbol('x'), 'NaN'],
+    ['%d', -0, '-0'],
+    ['%d', '0x10', '16'],
+    ['%i', -0, '0'],
+  ];
+  for (const [pattern, value, expected] of cases)
+    expect([pattern, util.format(pattern, value)]).toEqual([pattern, expected]);
+});
+
 describe('promisify', () => {
   test('resolves the first value a callback is given', async () => {
     const f = (_a: unknown, done: (e: unknown, ...v: unknown[]) => void) => done(null, 1, 2);

@@ -220,6 +220,28 @@ export function inspect(value: unknown, options: InspectOptions = {}): string {
 inspect.custom = custom;
 inspect.defaultOptions = { depth: 2, colors: false };
 
+const number = (n: number) => (Object.is(n, -0) ? '-0' : String(n));
+
+// Whether %s inspects `value`: its toString is JavaScript's own, not a
+// class's or Symbol.toPrimitive (a Date is inspected still).
+function builtInToString(value: object): boolean {
+  if (value instanceof Date) return true;
+  const object = value as Record<PropertyKey, unknown>;
+  if (typeof object[Symbol.toPrimitive] === 'function') return false;
+  if (typeof object.toString !== 'function') return true;
+  let owner: object | null = value;
+  while (owner && !Object.prototype.hasOwnProperty.call(owner, 'toString'))
+    owner = Object.getPrototypeOf(owner);
+  if (owner === value) return false;
+  const made = owner && Object.getOwnPropertyDescriptor(owner, 'constructor')?.value;
+  return (
+    typeof made === 'function' &&
+    /^(Object|Function|Array|Number|Boolean|String|Symbol|BigInt|Date|RegExp|Promise|Map|Set|WeakMap|WeakSet|ArrayBuffer|DataView|\w*Error)$/.test(
+      made.name,
+    )
+  );
+}
+
 export function format(...args: unknown[]): string {
   return formatWithOptions({}, ...args);
 }
@@ -235,19 +257,27 @@ export function formatWithOptions(options: InspectOptions, ...args: unknown[]): 
       const value = args[index++];
       switch (kind) {
         case 's':
-          return typeof value === 'string'
-            ? value
+          return typeof value === 'number'
+            ? number(value)
             : typeof value === 'bigint'
               ? `${value}n`
-              : typeof value === 'object' && value !== null
-                ? inspect(value, { ...options, depth: 1 })
+              : typeof value === 'object' && value !== null && builtInToString(value)
+                ? inspect(value, { ...options, depth: 0, colors: false })
                 : String(value);
         case 'd':
-          return typeof value === 'bigint' ? `${value}n` : String(Number(value));
+          return typeof value === 'bigint'
+            ? `${value}n`
+            : typeof value === 'symbol'
+              ? 'NaN'
+              : number(Number(value));
         case 'i':
-          return typeof value === 'bigint' ? `${value}n` : String(parseInt(String(value), 10));
+          return typeof value === 'bigint'
+            ? `${value}n`
+            : typeof value === 'symbol'
+              ? 'NaN'
+              : String(parseInt(String(value), 10));
         case 'f':
-          return String(parseFloat(String(value)));
+          return typeof value === 'symbol' ? 'NaN' : String(parseFloat(String(value)));
         case 'j':
           try {
             return JSON.stringify(value);
