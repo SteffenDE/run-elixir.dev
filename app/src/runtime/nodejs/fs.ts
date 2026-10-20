@@ -4,8 +4,11 @@
 // absolute or the process's directory's; files.js holds /work and /tmp.
 import { Buffer } from './buffer';
 import { EventEmitter } from 'events';
+import * as streams from 'readable-stream';
 import { E } from '../wasi/abi';
 import type { SharedCall } from '../wasi/shared';
+
+const { Readable, Writable, finished } = streams as typeof import('node:stream');
 
 const OFLAGS = { CREAT: 1, DIRECTORY: 2, EXCL: 4, TRUNC: 8 };
 const CHUNK = 512 * 1024;
@@ -119,6 +122,36 @@ const toBytes = (data: Data, encoding?: Encoding): Uint8Array =>
   typeof data === 'string'
     ? Buffer.from(data, encoding ?? 'utf8')
     : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+
+// createReadStream's and createWriteStream's options.
+interface StreamOptions {
+  flags?: string;
+  encoding?: BufferEncoding;
+  fd?: number | { fd: number } | null;
+  mode?: number;
+  autoClose?: boolean;
+  emitClose?: boolean;
+  start?: number;
+  end?: number;
+  highWaterMark?: number;
+  signal?: AbortSignal;
+}
+
+// A ReadStream or a WriteStream: its file and where it is in it.
+interface FileStream extends EventEmitter {
+  path?: unknown;
+  fd: number | null;
+  flags: string;
+  mode: number;
+  start?: number;
+  pos?: number;
+  autoClose: boolean;
+  open(): void;
+}
+type ReadFile = InstanceType<typeof Readable> & FileStream & { end: number; bytesRead: number };
+type WriteFile = InstanceType<typeof Writable> & FileStream & { bytesWritten: number };
+type Made = new (path: unknown, options?: unknown) => FileStream;
+type Base = (this: unknown, options: object) => void;
 
 // A read's or write's position, or null for the file's own (null, -1).
 const positionOf = (position: unknown): number | null =>
@@ -617,7 +650,164 @@ export function createFs(call: SharedCall, cwd: () => string, resolvePath: (p: s
     stat: async () => sync.fstatSync(fd),
     truncate: async (size?: number) => sync.ftruncateSync(fd, size),
     close: async () => sync.closeSync(fd),
+    createReadStream: (options?: StreamOptions) =>
+      new (ReadStream as unknown as Made)(undefined, { ...options, fd }),
+    createWriteStream: (options?: StreamOptions) =>
+      new (WriteStream as unknown as Made)(undefined, { ...options, fd }),
     [Symbol.asyncDispose]: async () => sync.closeSync(fd),
+  });
+
+  // fs.ReadStream and fs.WriteStream, over openSync, readSync, writeSync
+  // and closeSync. Functions, as Node's are: graceful-fs applies them to
+  // its own, whose open() (if it has one) opens the file, saying so by
+  // 'open' or 'error'.
+  const streamOptions = (options: unknown): StreamOptions =>
+    typeof options === 'string'
+      ? { encoding: options as BufferEncoding }
+      : ((options ?? {}) as StreamOptions);
+  const setUp = (stream: FileStream, path: unknown, o: StreamOptions, flags: string) => {
+    stream.fd =
+      o.fd === undefined || o.fd === null ? null : typeof o.fd === 'number' ? o.fd : o.fd.fd;
+    if (stream.fd === null)
+      stream.path = path instanceof URL ? decodeURIComponent(path.pathname) : path;
+    stream.flags = o.flags ?? flags;
+    stream.mode = o.mode ?? 0o666;
+    stream.start = o.start;
+    stream.pos = o.start;
+    stream.autoClose = o.autoClose ?? true;
+  };
+  // Node's own open(): none to call, the stream opens its file itself.
+  function openFile() {}
+  function construct(this: FileStream, callback: (error?: Error | null) => void) {
+    if (typeof this.fd === 'number') return callback();
+    if (this.open !== openFile) {
+      const emit = this.emit;
+      this.emit = function (this: FileStream, event: string | symbol, ...args: unknown[]) {
+        if (event === 'open' || event === 'error') this.emit = emit;
+        if (event === 'error') return (callback(args[0] as Error), true);
+        if (event === 'open') callback();
+        return emit.apply(this, [event, ...args]);
+      };
+      return this.open();
+    }
+    let fd: number;
+    try {
+      fd = sync.openSync(this.path, this.flags);
+    } catch (error) {
+      return callback(error as Error);
+    }
+    this.fd = fd;
+    callback();
+    this.emit('open', fd);
+    this.emit('ready');
+  }
+  function destroy(this: FileStream, error: Error | null, callback: (e: Error | null) => void) {
+    const fd = this.fd;
+    if (fd !== null && this.autoClose) {
+      this.fd = null;
+      sync.closeSync(fd);
+    }
+    callback(error);
+  }
+  const pending = {
+    get(this: FileStream) {
+      return this.fd === null;
+    },
+  };
+
+  function ReadStream(this: ReadFile, path: unknown, options?: unknown) {
+    if (!(this instanceof ReadStream)) return new (ReadStream as unknown as Made)(path, options);
+    const o = streamOptions(options);
+    (Readable as unknown as Base).call(this, {
+      highWaterMark: o.highWaterMark ?? 64 * 1024,
+      encoding: o.encoding,
+      emitClose: o.emitClose ?? true,
+      autoDestroy: o.autoClose ?? true,
+      signal: o.signal,
+    });
+    setUp(this, path, o, 'r');
+    this.end = o.end ?? Infinity;
+    this.bytesRead = 0;
+  }
+  Object.setPrototypeOf(ReadStream.prototype, Readable.prototype);
+  Object.setPrototypeOf(ReadStream, Readable);
+  Object.defineProperty(ReadStream.prototype, 'pending', pending);
+  Object.assign(ReadStream.prototype, {
+    open: openFile,
+    _construct: construct,
+    _destroy: destroy,
+    // Up to `end` (inclusive), from `start` or where the file is.
+    _read(this: ReadFile, n: number) {
+      n = Math.min(
+        n,
+        (this.pos !== undefined ? this.end - this.pos : this.end - this.bytesRead) + 1,
+      );
+      if (n <= 0) return void this.push(null);
+      const buffer = Buffer.alloc(n);
+      later(() => {
+        let read: number;
+        try {
+          read = sync.readSync(this.fd!, buffer, 0, n, this.pos ?? null);
+        } catch (error) {
+          return void this.destroy(error as Error);
+        }
+        if (!read) return void this.push(null);
+        if (this.pos !== undefined) this.pos += read;
+        this.bytesRead += read;
+        this.push(read === n ? buffer : buffer.subarray(0, read));
+      });
+    },
+    close(this: ReadFile, callback?: (error?: Error | null) => void) {
+      if (typeof callback === 'function') finished(this, callback);
+      this.destroy();
+    },
+  });
+
+  function WriteStream(this: WriteFile, path: unknown, options?: unknown) {
+    if (!(this instanceof WriteStream)) return new (WriteStream as unknown as Made)(path, options);
+    const o = streamOptions(options);
+    (Writable as unknown as Base).call(this, {
+      highWaterMark: o.highWaterMark,
+      decodeStrings: true,
+      emitClose: o.emitClose ?? true,
+      autoDestroy: o.autoClose ?? true,
+      signal: o.signal,
+    });
+    setUp(this, path, o, 'w');
+    this.bytesWritten = 0;
+    if (o.encoding) this.setDefaultEncoding(o.encoding);
+  }
+  Object.setPrototypeOf(WriteStream.prototype, Writable.prototype);
+  Object.setPrototypeOf(WriteStream, Writable);
+  Object.defineProperty(WriteStream.prototype, 'pending', pending);
+  Object.assign(WriteStream.prototype, {
+    open: openFile,
+    _construct: construct,
+    _destroy: destroy,
+    // At `start` on, or where the file is.
+    _write(this: WriteFile, chunk: Buffer, _encoding: string, callback: (e?: Error) => void) {
+      let written: number;
+      try {
+        written = sync.writeSync(this.fd!, chunk, 0, chunk.length, this.pos ?? null);
+      } catch (error) {
+        return callback(error as Error);
+      }
+      if (this.pos !== undefined) this.pos += written;
+      this.bytesWritten += written;
+      callback();
+    },
+    // Ended, then closed.
+    close(this: WriteFile, callback?: () => void) {
+      if (callback) {
+        if (this.closed) return void queueMicrotask(callback);
+        this.on('close', callback);
+      }
+      if (!this.autoClose) this.on('finish', () => this.destroy());
+      this.end();
+    },
+    destroySoon(this: WriteFile) {
+      return this.end();
+    },
   });
 
   // Run `fn` after this turn, as a callback's answer comes.
@@ -812,6 +1002,12 @@ export function createFs(call: SharedCall, cwd: () => string, resolvePath: (p: s
       watchFile,
       unwatchFile,
       FSWatcher,
+      ReadStream,
+      WriteStream,
+      createReadStream: (p: unknown, options?: unknown) =>
+        new (ReadStream as unknown as Made)(p, options),
+      createWriteStream: (p: unknown, options?: unknown) =>
+        new (WriteStream as unknown as Made)(p, options),
     } as Record<string, unknown>,
     promises,
     cwd,

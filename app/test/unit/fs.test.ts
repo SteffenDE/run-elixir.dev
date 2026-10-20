@@ -161,3 +161,106 @@ describe('promisify', () => {
     expect(into.toString()).toBe('hello');
   });
 });
+
+describe('streams', () => {
+  const nodeFs = () => makeFs() as unknown as typeof import('node:fs');
+  // A stream's events in order, and what it read.
+  const events = (stream: NodeJS.EventEmitter) =>
+    new Promise<string[]>((resolve) => {
+      const seen: string[] = [];
+      for (const event of ['open', 'ready', 'data', 'end', 'finish', 'error', 'close'])
+        stream.on(event, (value?: unknown) => {
+          seen.push(
+            event === 'data'
+              ? `data ${value}`
+              : event === 'error'
+                ? `error ${(value as { code: string }).code}`
+                : event === 'open'
+                  ? `open ${typeof value}`
+                  : event,
+          );
+          if (event === 'close') resolve(seen);
+        });
+    });
+
+  test('a read stream from start to end, as Node', async () => {
+    const fs = nodeFs();
+    fs.writeFileSync('f', 'hello world');
+    const stream = fs.createReadStream('f', {
+      start: 1,
+      end: 7,
+      encoding: 'utf8',
+      highWaterMark: 4,
+    });
+    expect(stream.path).toBe('f');
+    expect(stream.pending).toBe(true);
+    expect(await events(stream)).toEqual([
+      'open number',
+      'ready',
+      'data ello',
+      'data  wo',
+      'end',
+      'close',
+    ]);
+    expect(stream.bytesRead).toBe(7);
+  });
+
+  test("a missing file's read stream errs, then closes", async () => {
+    const fs = nodeFs();
+    expect(await events(fs.createReadStream('missing'))).toEqual(['error ENOENT', 'close']);
+  });
+
+  test('a write stream, as Node', async () => {
+    const fs = nodeFs();
+    const stream = fs.createWriteStream('g');
+    stream.write('abc');
+    stream.end('def');
+    expect(await events(stream)).toEqual(['open number', 'ready', 'finish', 'close']);
+    expect(stream.bytesWritten).toBe(6);
+    expect(fs.readFileSync('g', 'utf8')).toBe('abcdef');
+    const appended = fs.createWriteStream('g', { flags: 'a' });
+    appended.end('!');
+    await events(appended);
+    expect(fs.readFileSync('g', 'utf8')).toBe('abcdef!');
+  });
+
+  test('piped from one file to another', async () => {
+    const fs = nodeFs();
+    const text = 'x'.repeat(200_000);
+    fs.writeFileSync('f', text);
+    const out = fs.createWriteStream('g');
+    fs.createReadStream('f').pipe(out);
+    await events(out);
+    expect(fs.readFileSync('g', 'utf8')).toBe(text);
+  });
+
+  test("a FileHandle's, which it closes", async () => {
+    const fs = nodeFs();
+    fs.writeFileSync('f', 'hello');
+    const handle = await fs.promises.open('f', 'r');
+    const stream = handle.createReadStream({ encoding: 'utf8' });
+    expect(await events(stream)).toEqual(['data hello', 'end', 'close']);
+    expect(() => fs.fstatSync(handle.fd)).toThrow(expect.objectContaining({ code: 'EBADF' }));
+  });
+
+  test("graceful-fs's: ReadStream applied to its own, whose open() opens", async () => {
+    const fs = nodeFs();
+    fs.writeFileSync('f', 'hello');
+    // As graceful-fs makes its ReadStream.
+    function Legacy(this: object, ...args: unknown[]) {
+      return ((fs.ReadStream as unknown as Function).apply(this, args), this);
+    }
+    Legacy.prototype = Object.create(fs.ReadStream.prototype);
+    Legacy.prototype.open = function (this: import('node:fs').ReadStream) {
+      fs.open(this.path, 'r', (error, fd) => {
+        if (error) return this.emit('error', error);
+        (this as unknown as { fd: number }).fd = fd;
+        this.emit('open', fd);
+      });
+    };
+    type Made = new (p: string, o: object) => import('node:fs').ReadStream;
+    const stream = new (Legacy as unknown as Made)('f', { encoding: 'utf8' });
+    expect(await events(stream)).toEqual(['open number', 'data hello', 'end', 'close']);
+    expect((fs.ReadStream as unknown as (p: string) => object)('f')).toBeInstanceOf(fs.ReadStream);
+  });
+});
