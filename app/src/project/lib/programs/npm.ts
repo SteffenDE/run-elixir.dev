@@ -372,6 +372,23 @@ async function projectRoot(fs: Files, cwd: string): Promise<string | null> {
   }
 }
 
+// Packages in batches of `size` to unpack together, a level of nesting at
+// a time: unpacking empties a package's directory first, which would take
+// a package nested in it unpacked beside it.
+export function unpackBatches<T extends { location: string }>(placed: T[], size: number): T[][] {
+  const levels = new Map<number, T[]>();
+  for (const p of placed) {
+    const depth = p.location.split('node_modules/').length;
+    levels.set(depth, [...(levels.get(depth) ?? []), p]);
+  }
+  const batches: T[][] = [];
+  for (const depth of [...levels.keys()].sort((a, b) => a - b)) {
+    const level = levels.get(depth)!;
+    for (let at = 0; at < level.length; at += size) batches.push(level.slice(at, at + size));
+  }
+  return batches;
+}
+
 // `npm install` in `root`, with `add` (names with optional @spec) added
 // to its dependencies (dev: its devDependencies). The number of packages
 // it put in place.
@@ -413,9 +430,9 @@ async function install(
   const placed = [...tree.values()].sort((a, b) => a.location.length - b.location.length);
   // Unpacked a few at a time; what is there at its version stays.
   const jsons = new Map<string, PackageJson>();
-  for (let at = 0; at < placed.length; at += 6) {
+  for (const batch of unpackBatches(placed, 6)) {
     await Promise.all(
-      placed.slice(at, at + 6).map(async (p) => {
+      batch.map(async (p) => {
         const dir = `${root}/${p.location}`;
         const there = await readJson<PackageJson>(fs, `${dir}/package.json`);
         if (there?.version === p.manifest.version && there.name === p.manifest.name) {
