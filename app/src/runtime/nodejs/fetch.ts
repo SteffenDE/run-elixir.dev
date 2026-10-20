@@ -81,7 +81,13 @@ export function createFetch(
     if (url.protocol !== 'http:' && url.protocol !== 'https:')
       return browserFetch(input, init).finally(release);
     let method = request.method;
-    const headers = new Headers(request.headers);
+    // The caller's headers, all of them (the browser's Request leaves out
+    // the ones it sets itself), and the content type its body gives it.
+    const headers = new Headers(
+      init.headers ?? (input instanceof Request ? input.headers : undefined),
+    );
+    const type = request.headers.get('content-type');
+    if (type && !headers.has('content-type')) headers.set('content-type', type);
     if (!headers.has('accept')) headers.set('accept', '*/*');
     if (!headers.has('accept-encoding')) headers.set('accept-encoding', 'gzip, deflate');
     if (!headers.has('user-agent')) headers.set('user-agent', 'node');
