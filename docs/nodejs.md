@@ -35,7 +35,8 @@ in `node_modules/.bin`) with it.
 | `fs.ts` | `fs` over the channel: the synchronous calls as they are, the callback and promise forms on top; Node's error codes from WASI's. `watch`, `watchFile` and `promises.watch` hear what changed (below). |
 | `loader.ts` | `require` with Node's resolution (paths, `node_modules` and `NODE_PATH`, `package.json`'s `main`, `exports` and `imports` with Node's conditions: `node`, `require` or `import`, `module-sync`, `default`; a require that finds no entry of its own takes the import one). CommonJS in Node's wrapper; ES modules and TypeScript turned into CommonJS by sucrase, so a module loads synchronously however it is required or imported. `import()` answers namespaces as Node's does and holds the loop. |
 | `source.ts` | A scan of code, strings, templates, comments and regular expressions: the loader's rewrites (`import.meta`, `require(`, `import(`, `exports."…"`) touch code alone. |
-| `process.ts` | `process`, `console`, timers. The process ends when nothing holds its loop, as Node's: timers, intervals, immediates, pending `import()`, workers and ports that are ref'd; promises are not. Dry for eight turns in a row, not one, and a read of a web stream or a body (a stream's `read`, `pipeTo`, `text()`, …) holds it until it settles, a second at most: what the browser does for a script holds nothing else (its streams pass bytes on over tasks), where Node's native work would hold its loop. |
+| `process.ts` | `process`, `console`, timers. The process ends when nothing holds its loop, as Node's: timers, intervals, immediates, pending `import()`, workers and ports that are ref'd; promises are not. `process.nextTick` is one queue drained whole before promise jobs queued meanwhile, as Node's, and readable-stream's too (its `process` package is `process-shim.ts`, whose own nextTick ran on a timer). |
+| `webstreams.ts` | The browser's web streams with the closed promise Node's carry, for `stream.finished()` on a web stream (undici calls it on a response's body), settled as their consumer sees them end. |
 | `fetch.ts` | The global `fetch`, Node's: by the process's own `http` and `https` (below). |
 | `threads.ts` | `worker_threads`: a `Worker` is a nested worker running `nodejs.js` as a thread of the same process, sharing its files channel (one call at a time, by a lock in shared memory); messages as structured clones (shared memories, WebAssembly modules); a thread's output and uncaught error go to its parent. Node's `MessageChannel`: ports with `ref`/`unref` and `on('message')`. |
 | `wasi.ts` | `node:wasi` over the runtime's WASI (`wasi/index.ts`), on the shared files. |
@@ -256,8 +257,9 @@ own `http` and `https`, not the browser's `fetch`. So
 server (which the browser's cannot), and HTTPS goes as `https.request`
 does: through the tailnet with the process's own TLS, else by the exec
 frame's `fetch()` (CORS's rules). Redirects are followed as fetch's, gzip
-and deflate answers decompressed; it holds the loop from its call to its
-body's end. `data:` and `blob:` URLs, and a worker thread's `fetch`, are
+and deflate answers decompressed; it holds the loop from its call until
+its body is read to its end, cancelled, or a body method (`text()`, …) has
+settled (the browser's settle a task or more after the last bytes). `data:` and `blob:` URLs, and a worker thread's `fetch`, are
 the browser's.
 
 ### Other hosts: the tailnet ([tailscale.md](tailscale.md))
@@ -307,9 +309,10 @@ download it, which fails without the tailnet; it goes on without.
 
 What it needed: `http2`'s constants, `worker_threads.markAsUncloneable`,
 `process.getBuiltinModule` and `performance.markResourceTiming` (undici's,
-as it loads and as its fetch ends), Node's `fetch`, and the loop's
-patience above, a closed connection read to its end, and `tls.connect`
-by the gateway. Claude Code's npm package is a native binary (Bun's),
+as it loads and as its fetch ends), Node's `fetch`, `tls.connect` by the
+gateway, and what undici's fetch leans on as Node's has it: `finished()`
+on a web stream, `nextTick`'s order, a closed connection read to its
+end, and a connection the gateway keeps open for the next request. Claude Code's npm package is a native binary (Bun's),
 Codex's too (Rust); opencode needs Bun.
 
 ## Tests
