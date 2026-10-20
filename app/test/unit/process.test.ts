@@ -1,8 +1,8 @@
 import { describe, expect, test } from 'vitest';
 import { createProcess } from '../../src/runtime/nodejs/process';
 
-// A process whose end is recorded (and stops the code that ends it), with
-// `dirs` its directories and `files` its files.
+// A process whose end is recorded, with `dirs` its directories and `files`
+// its files.
 function start(options: { dirs?: string[]; files?: string[] } = {}) {
   const ended: number[] = [];
   let resolveEnd: (code: number) => void = () => {};
@@ -16,7 +16,7 @@ function start(options: { dirs?: string[]; files?: string[] } = {}) {
       exit(code) {
         ended.push(code);
         resolveEnd(code);
-        throw new Error('exited');
+        return undefined as never;
       },
     },
     tty: false,
@@ -62,5 +62,27 @@ describe('process.chdir', () => {
       expect(error!.message).toContain(`chdir '/home' -> '${dir}'`);
     }
     expect(process.cwd()).toBe('/home');
+  });
+});
+
+describe("the process's exit code", () => {
+  test("is process.exit's, as process.exitCode in 'exit'", () => {
+    const { process, ended } = start();
+    const seen: unknown[] = [];
+    process.on('exit', (code) => seen.push(code, process.exitCode));
+    process.exit(5);
+    expect(seen).toEqual([5, 5]);
+    expect(ended).toEqual([5]);
+  });
+
+  test("is what an 'exit' listener sets", async () => {
+    const { process, ended } = start();
+    process.on('exit', () => (process.exitCode = 3));
+    process.exit(5);
+    expect(ended).toEqual([3]);
+    const other = start();
+    other.process.on('exit', () => (other.process.exitCode = 4));
+    (other.timers.setTimeout as (fn: () => void) => void)(() => {});
+    expect(await other.end).toBe(4);
   });
 });

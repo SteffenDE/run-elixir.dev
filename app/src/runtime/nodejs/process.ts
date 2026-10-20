@@ -70,14 +70,18 @@ export function createProcess(options: {
     };
   };
 
+  // The end with `code`, process.exitCode as 'exit' sees it (unless the
+  // loop ran dry with none), and as a listener of it may set it after.
   const end = (code: number): never => {
     if (!exiting) {
       exiting = true;
+      if (process.exitCode !== undefined || code !== 0) process.exitCode = code;
       try {
         process.emit('exit', code);
       } catch (error) {
         io.write(2, encode(`${inspect(error)}\n`));
       }
+      code = Number(process.exitCode ?? code);
     }
     return io.exit(code);
   };
@@ -393,7 +397,10 @@ export function createProcess(options: {
       }
       cwd = target;
     },
-    exit: (code?: number) => end(Number(code ?? process.exitCode ?? 0)),
+    exit(code?: number) {
+      if (code !== undefined) process.exitCode = code;
+      return end(Number(process.exitCode ?? 0));
+    },
     reallyExit: (code?: number) => io.exit(Number(code ?? 0)),
     abort: () => end(134),
     kill: () => true,
