@@ -336,11 +336,15 @@ Firefox and WebKit have JSPI (`WebAssembly.Suspending`, `promising`).
   once nothing reads it, the program is stopped (141, SIGPIPE's). It
   cannot be paused itself: what it writes ahead of a slow reader is bounded
   at 16 MiB (`HOSTED_LIMIT`).
-- **A node** (`hosted`) takes its input whole first, unless it is the
-  terminal's (or a node's) own, which it reads as it comes, and then runs
-  to its end, holding the worker. It cannot wait for room in a pipe: it
-  writes up to 16 MiB ahead of its reader, and drops what it writes once
-  the reader is gone.
+- **A node** (`hosted`) reads a pipe's or a file's input as it comes
+  (`runBeam`'s `input`: `feed` into prim_tty's buffer, at most 1 MiB
+  ahead of what the node took, then its end), so a program can talk to
+  it a line at a time (Gleam's escript compiler); the terminal's (or a
+  node's) own input stays the page's typing. It runs in threads of its
+  own, so the worker's other processes go on meanwhile. It cannot wait
+  for room in a pipe: it writes up to 16 MiB ahead of its reader, and
+  drops what it writes once the reader is gone. Its errors go where its
+  stderr does.
 - **A task** (`Processes.task`) is a function of a process's own, run
   beside it as a coroutine of the same instance (git's `start_async`:
   `async_start`): it shares its parent's descriptors, and each coroutine
@@ -356,9 +360,7 @@ Firefox and WebKit have JSPI (`WebAssembly.Suspending`, `promising`).
 - **brush** is an adopted process of the table (`adopt`), so what it
   starts are its children.
 
-What git runs is [git.md](git.md#processes)'s. Not yet: a node as a child
-streams neither its input nor, while it runs, the others' (the BEAM holds
-the worker); a program built for WASI that reads the terminal holds it too
+What git runs is [git.md](git.md#processes)'s. Not yet: a program built for WASI that reads the terminal holds it too
 (`readInput`); and a page program in the background (`&`) that reads the
 terminal takes the shell's typing.
 

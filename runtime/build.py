@@ -171,17 +171,6 @@ def otp_install():
     tree = os.path.join(ROOT, "out", "beam-wasm", "releaseO2", "otp")
     with open(os.path.join(tree, "OTP_VERSION")) as f:
         version = f.read().strip()
-    # EUnit (gleeunit's, Gleam's tests), which beam/build.sh leaves out: the
-    # host's, which must be the same OTP.
-    host = subprocess.run(["erl", "-noshell", "-eval",
-                           'io:put_chars([code:lib_dir(eunit), 10, code:root_dir()]), halt().'],
-                          check=True, capture_output=True, text=True).stdout.split("\n")
-    with open(os.path.join(host[1], "releases", version.split(".")[0], "OTP_VERSION")) as f:
-        if f.read().strip() != version:
-            sys.exit(f"the host's OTP is not {version}: no EUnit for the playground")
-    for part in ("ebin", "include"):
-        shutil.rmtree(os.path.join(INSTALL, "lib", "eunit", part), ignore_errors=True)
-        shutil.copytree(os.path.join(host[0], part), os.path.join(INSTALL, "lib", "eunit", part))
     os.makedirs(os.path.join(INSTALL, "bin"))
     for boot in ("start", "start_clean", "no_dot_erlang"):
         shutil.copy(os.path.join(tree, "bootstrap", "bin", f"{boot}.boot"), os.path.join(INSTALL, "bin"))

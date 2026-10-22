@@ -4,6 +4,7 @@ import {
   HOSTED_LIMIT,
   Processes,
   SIGINT,
+  feed,
   hosted,
   inputPipe,
   pipe,
@@ -155,12 +156,19 @@ describe('Processes', () => {
     expect(shell.signal).toBeNull();
   });
 
-  test("a host's program takes its input whole, and is bounded ahead of its reader", async () => {
+  test("a host's program reads its input as it comes, and is bounded ahead of its reader", async () => {
     const processes = new Processes(() =>
       hosted(
         processes,
         async (_program, args, _cwd, _env, io) => {
-          if (args[0] === 'echo') io.stdout!(io.input!);
+          if (args[0] === 'echo')
+            await feed(
+              io.input!,
+              (bytes) => bytes && io.stdout!(bytes),
+              async () => {},
+              () => false,
+              null,
+            );
           else io.stdout!(new Uint8Array(HOSTED_LIMIT + 1));
           return 0;
         },

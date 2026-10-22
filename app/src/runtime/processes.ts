@@ -285,12 +285,16 @@ function sinkOf(
   return () => {};
 }
 
+// Whether `entry` is the input itself (the terminal's, a node's), which a
+// node reads as its own; else a pipe or a file, which it is fed.
+const terminal = (entry: Descriptor) => !!(entry.source || (entry.stream && !entry.sink));
+
 // All that `entry` will give from the host, to its end: null when it is
 // the input itself (the terminal's, a node's), which the host's programs
 // read as they come.
 async function readAll(entry: Descriptor, shared: Shared | null): Promise<Uint8Array | null> {
   const parts: Uint8Array[] = [];
-  if (entry.source || (entry.stream && !entry.sink)) return null;
+  if (terminal(entry)) return null;
   if (entry.pipe) {
     // What never ends (`yes | mix …`) fails at HOSTED_LIMIT.
     let size = 0;
@@ -380,14 +384,13 @@ export async function feed(
 }
 
 // A host's program that cannot wait (brush's Run: a node) as a process:
-// its input whole first, then to its end.
+// its input as it comes (a pipe's or a file's), to its end.
 export function hosted(processes: Processes, run: Run, shared: Shared | null): Program {
   return async (_child, { program, args, cwd, env, stdio }) => {
-    const bytes = await readAll(stdio[0], shared);
     processes.hosting++;
     try {
       const status = await run(program, args, cwd, env, {
-        input: bytes,
+        input: terminal(stdio[0]) ? null : stdio[0],
         stdout: sinkOf(stdio[1], shared),
         stderr: sinkOf(stdio[2], shared),
       });
