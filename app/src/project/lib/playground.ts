@@ -47,6 +47,7 @@ import {
 import { disposeTerminals } from '@/project/lib/terminal-handle';
 import { HIDDEN, WORK, useStore } from '@/project/lib/store';
 import { baseline } from '@/project/lib/git';
+import { filesChanged as changesHeard, watchChanges } from '@/project/lib/review';
 import { filesStore, pgliteDataDir, SHARED_STORE } from '@/shared/lib/storage';
 import type { KeptRecord } from '@/runtime/overlay';
 import { getProject, seedTaken, takeSeed, updateProject } from '@/shared/lib/projects';
@@ -185,9 +186,13 @@ export const live: {
 } = {};
 
 let refreshing: ReturnType<typeof setTimeout> | null = null;
+// The changes view's watch (review.ts), while the project runs here.
+let unwatchChanges = () => {};
 
 // What the nodes changed: the tree, and open tabs without edits.
 async function changed(paths: string[]): Promise<void> {
+  // The changes view hears of .git's too (a commit at the shell).
+  changesHeard(paths);
   const visible = paths.filter((path) => path.startsWith(WORK) && !hidden(path));
   if (!visible.length) return;
   refreshing ??= setTimeout(() => {
@@ -564,6 +569,8 @@ export async function shutdown(): Promise<void> {
   exec = null;
   if (refreshing) clearTimeout(refreshing);
   refreshing = null;
+  unwatchChanges();
+  unwatchChanges = () => {};
   sharedHidden = false;
   await rpc?.call('shutdown').catch(() => {});
   sharedPeers?.close();
@@ -821,6 +828,7 @@ export async function start(workspaceKind: WorkspaceKind, id: string | null): Pr
       if (signal.aborted) return false;
     }
     openTerminal(first);
+    if (id) unwatchChanges = watchChanges(git, files.stat);
     // For tests and the curious.
     Object.assign(window, {
       playground: {

@@ -56,10 +56,32 @@ commands never race each other for `index.lock`.
 
 ## A diff view for review
 
-`@pierre/diffs` (by the makers of `@pierre/trees`, which the tree uses;
-also ~/ts/tc's): the changes since the baseline (*all changes*), or since
-HEAD (*uncommitted*), which are the same until the first commit. A file's
-diff opens from the view and from the tree's marks.
+`@pierre/diffs` (by the makers of `@pierre/trees`, which the tree uses):
+the changes since the baseline (*All changes*), or since HEAD
+(*Uncommitted*), which are the same until the first commit
+([ide.md](ide.md) has the panel and the tab). `project/lib/changes.ts`
+makes them with the IDE's git:
+
+- **A snapshot** of the files as they are: `git add -A` and `git
+  write-tree` with an index of the IDE's own (`GIT_INDEX_FILE` =
+  `.git/playground-index`). The user's `.git/index` stays theirs, an
+  untracked file is a new file, and what `.gitignore` leaves out is
+  not there; the index's stat cache hashes only what changed since.
+- **One diff**, base to snapshot: `git diff --raw --numstat --patch -z
+  --full-index --find-renames`; the raw records give each file's change
+  (renames as such), numstat its counts (`-`: binary).
+- **Both files whole** (`git cat-file --batch`, by byte size) under each
+  file's hunks (`processFile`), so the view expands a hunk to the rest of
+  the file. Binary files, pure renames, mode changes and files past
+  1 MiB show no lines.
+- **Kept by what they compare** (both sides' object ids, modes and
+  paths): a file unchanged since the last time is the same object, which
+  the view does not render again.
+
+`project/lib/review.ts` makes them again 300 ms after the files change
+(files.js's `changed`, which includes `.git`'s: a commit or checkout at
+the shell), but not for builds and dependencies or for the snapshot's own
+writes (the IDE's index, `.git/objects`), one refresh at a time.
 
 ## Push
 

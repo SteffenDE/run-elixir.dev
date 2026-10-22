@@ -63,3 +63,32 @@ test('a folder opened as a project is its baseline', async ({ page }, info) => {
   ).toBe('lib/greeter.ex\nmix.exs\n');
   expect((await git(page, ['status', '--porcelain'])).stdout).toBe('');
 });
+
+test('the changes view lists what changed and shows its diff', async ({ page }) => {
+  await newProject(page, 'phoenix');
+  await prompted(page, 1);
+  const home = '/work/playground/lib/playground_web/controllers/page_html/home.html.heex';
+  const before = await page.evaluate(
+    (p) => window.playground.files.read(p).then((b: Uint8Array) => new TextDecoder().decode(b)),
+    home,
+  );
+  await writeText(page, home, before.replace(/<p class=/, '<p data-changed class='));
+  await writeText(page, '/work/playground/lib/notes.ex', 'defmodule Notes do\nend\n');
+
+  await page.getByRole('tab', { name: /Changes/ }).click();
+  const panel = page.locator('.changes-panel');
+  await expect(panel.getByText('2 files changed')).toBeVisible();
+  await expect(panel.locator('.search-file', { hasText: 'notes.ex' })).toContainText('+2');
+  await panel.locator('.search-file', { hasText: 'home.html.heex' }).click();
+  const view = page.locator('.changes-view');
+  await expect(view).toBeVisible();
+  await expect(view.locator('diffs-container').first()).toBeVisible();
+  await page.screenshot({ path: test.info().outputPath('changes.png') });
+
+  // Committed at the shell: nothing uncommitted, all changes still there.
+  await page.evaluate(() =>
+    window.playground.git(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qam', 'x']),
+  );
+  await panel.getByRole('button', { name: 'Uncommitted' }).click();
+  await expect(panel.getByText('1 file changed')).toBeVisible();
+});
