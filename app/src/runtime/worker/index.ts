@@ -529,10 +529,10 @@ onmessage = async ({
 
     say('status', 'running');
     // What the shell runs for `program`: a node (its argv: a node command,
-    // an escript), a page program (a
-    // script for node, #!/usr/bin/env node, a package's bin in
-    // node_modules/.bin), a program built for WASI (coreutils' tools, the
-    // site's PROGRAMS), or nothing.
+    // an escript), a page program (a script for node, #!/usr/bin/env node,
+    // a package's bin in node_modules/.bin), a program built for WASI (the
+    // project's own files', coreutils' tools, the site's PROGRAMS), or
+    // nothing.
     type Found =
       | { node: string[] }
       | { page: string; args: string[] }
@@ -560,6 +560,12 @@ onmessage = async ({
               .find((candidate) => (fs.read(candidate)?.length ?? 0) > 2) ?? null);
       const head = path ? fs.read(path)?.subarray(0, 64) : null;
       const shebang = head ? new TextDecoder().decode(head) : '';
+      // A program built for WASI among the files (cargo's, a download's):
+      // by its path, as an executable is.
+      if (path && head?.[0] === 0 && head[1] === 0x61 && head[2] === 0x73 && head[3] === 0x6d) {
+        const bytes = fs.read(path);
+        if (bytes) return { wasm: new WebAssembly.Module(bytes as Uint8Array<ArrayBuffer>) };
+      }
       const argv =
         command(name, given, read) ??
         (/^#!.*\bescript\b/.test(shebang) ? command('escript', [program, ...given], read) : null);
