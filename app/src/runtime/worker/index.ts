@@ -34,6 +34,7 @@ import { backendNif, get, siteNif } from './nif';
 import { brush, type BrushOptions, type Run } from './brush';
 import { PROGRAMS, TOOLS, withCoreutils, type CoreutilsOptions } from '../coreutils';
 import { GIT_CONFIG, GIT_DASHED, remoteHelper, throughProxy } from '../git-remote';
+import { fetchProgram } from '../playground-fetch';
 import { UTILITIES } from '../utilities';
 import {
   HOSTED_LIMIT,
@@ -627,6 +628,8 @@ onmessage = async ({
       // the site's proxy.
       if (program.split('/').pop() === 'git' && /^remote-https?$/.test(given[0] ?? ''))
         return remoteHelper(throughProxy(location.origin));
+      // HTTP for programs built for WASI (gleam's).
+      if (program === 'playground-fetch') return fetchProgram(location.origin);
       const found = find(program, given, at, vars);
       if (!found) return null;
       if ('page' in found) return pageProgram(found.page, found.args);

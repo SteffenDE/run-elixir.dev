@@ -22,4 +22,5 @@ python3 -I tools/grep/build.py
 python3 -I tools/diffutils/build.py
 python3 -I tools/gawk/build.py
 python3 -I tools/findutils/build.py
+python3 -I tools/gleam/build.py
 python3 -I runtime/build.py

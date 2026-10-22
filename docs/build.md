@@ -70,6 +70,10 @@ rebar3), and builds the template with the host's Mix in
   sed's); the site takes `target/grep/grep.wasm`,
   `target/diffutils/{diff,cmp,diff3,sdiff}.wasm`, `target/gawk/gawk.wasm`
   and `target/findutils/find.wasm` (also `build.py app`).
+- **gleam:** `python3 -I tools/gleam/build.py` first (Gleam 1.19.2's
+  CLI for `wasm32-wasip1`, Rust's image with wasi-sdk's clang for ring;
+  [gleam.md](gleam.md)); the site takes `target/gleam/gleam.wasm` (also
+  `build.py app`).
 - **TLS:** `python3 -I tls/build.py` first (a Node.js process's TLS
   client, rustls for `wasm32-wasip1`, Rust and clang in Docker, about a
   minute; cached until its image or the crate's files change); the site
@@ -108,6 +112,7 @@ target/site/
       diff3.wasm, sdiff.wasm     (213, 131, 133, 138 KB gzipped)
     gawk.wasm                  GNU awk (tools/gawk/build.py), 1.5 MB (415 KB gzipped)
     find.wasm                  GNU find (tools/findutils/build.py), 877 KB (278 KB gzipped)
+    gleam.wasm                 Gleam (tools/gleam/build.py), 15.4 MB (4.2 MB gzipped)
     fs/boot.tar.gz             what IEx reads first
     fs/boot-phoenix.tar.gz     what the Phoenix server reads beyond it
     fs/manifest.json           every file not in boot.tar.gz: [path, size, mtime, bundle]
