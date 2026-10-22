@@ -18,13 +18,15 @@ and its patch), `app/src/runtime/playground-fetch.ts`. Test:
 
 ## The build (`tools/gleam/build.py`)
 
-Gleam's release, with `patches/0001-wasi.patch`, is built with
-`cargo build --release -p gleam --target wasm32-wasip1` in Rust's image
-(`rust:1.99`, as ripgrep's). ring, which the `hexpm` crate uses to check the
+Gleam's release, with `patches/0001-wasi.patch`, is built with the
+playground's Rust toolchain ([rust.md](rust.md): `cargo +playground build
+--release -p gleam -Zbuild-std=std,panic_abort --target wasm32-wasip1`),
+whose std starts processes, finds a temporary directory and starts in
+`PWD`. ring, which the `hexpm` crate uses to check the
 registry's signature, has C code, so the build uses wasi-sdk 33's clang
 (`CC_wasm32_wasip1`, with its sysroot), copied once out of nif/build.py's
 image into `target/gleam/wasi-sdk`. The result is
-`target/gleam/gleam.wasm`, 15.4 MB (4.2 MB gzipped). The site serves it
+`target/gleam/gleam.wasm`, 15.6 MB (4.2 MB gzipped). The site serves it
 beside the BEAM (`r/RID/gleam.wasm`) as `PROGRAMS.gleam`
 (`coreutils.ts`), and a worker fetches and compiles it the first time
 `gleam` runs. It is on `PATH` for the shell and for the nodes.
@@ -34,17 +36,12 @@ beside the BEAM (`r/RID/gleam.wasm`) as `PROGRAMS.gleam`
 Everything is behind `cfg(target_os = "wasi")`, so a native build is
 Gleam's own.
 
-- **Processes** (`compiler-cli/src/wasi_process.rs`): `std::process` has
-  none in WASI. This is a `Command`/`Child`/`Stdio`/`ExitStatus` with
-  std's API over the playground's `processes` imports (`pipe`, `spawn`,
-  `wait`: [runtime.md](runtime.md#processes-processests)), as the C tools
-  get them through wasi-compat. `crate::processes` is std's natively and
-  this in WASI. A relative working directory (Gleam passes `./`) is
-  resolved against the process's own, since the host takes only
-  absolute ones.
-- **Compiling Erlang** is Gleam's own: one `escript` for the build, a
-  request per package on its standard input, which a node reads as it
-  comes ([runtime.md](runtime.md#processes-processests)).
+Processes, the temporary directory and the working directory need no
+patch: the toolchain's std has them ([rust.md](rust.md)). Compiling
+Erlang is Gleam's own: one `escript` for the build, a request per package
+on its standard input, which a node reads as it comes
+([runtime.md](runtime.md#processes-processests)).
+
 - **HTTP** (`compiler-cli/src/wasi_http.rs`): reqwest has no WASI. Each
   request is a `playground-fetch METHOD URL` process: Gleam writes the
   headers, an empty line and the body, and reads the status, headers, an
@@ -52,9 +49,7 @@ Gleam's own.
 - **Package tarballs:** tar's `wasm32` code fails whenever it sets
   permissions. In WASI, Gleam writes the directories and regular files
   itself (no absolute paths, no `..`).
-- **Smaller things:** the working directory from `PWD` (as coreutils'
-  and rg's); tempfile's directory from `TMPDIR` or `/tmp` (std's
-  `temp_dir()` panics in WASI); the global cache in
+- **Smaller things:** the global cache in
   `$XDG_CACHE_HOME` or `$HOME/.cache` (`dirs_next` has none in WASI);
   Tokio on one thread (`rt` alone); no file locks (one build at a time);
   no Ctrl+C handler; passwords read as a line; no browser to open (the
@@ -100,7 +95,7 @@ and `gleam format`.
 - **`gleam publish`, `hex` and `add` with authentication:** an
   `authorization` header asks for a preflight that hex.pm's API does not
   answer.
-- **Git dependencies:** these run `git` through `crate::processes`, which
+- **Git dependencies:** these run `git` through `std::process`, which
   should work (git.wasm). Not tried.
 - **The Node harness** (`node.ts`) has no `playground-fetch`, and no gate
   job builds gleam.wasm.

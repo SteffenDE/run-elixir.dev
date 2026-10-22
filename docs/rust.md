@@ -11,7 +11,8 @@ playground's WASI: nightly, with a patch to its std's sources, which
 programs build against with `-Zbuild-std`. It does for Rust what
 `tools/wasi-compat/` does for C ([tools.md](tools.md)): what a program
 expects of an OS (processes, a temporary directory, a working directory)
-works without patching the program.
+works without patching the program. Gleam is the first program built
+with it ([gleam.md](gleam.md)).
 
 ```sh
 python3 -I tools/rust-wasi/build.py   # → target/rust-wasi/rustup (toolchain `playground`)
