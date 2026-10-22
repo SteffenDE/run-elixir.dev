@@ -19,6 +19,7 @@ import { uuid_ossp } from '@electric-sql/pglite/contrib/uuid_ossp';
 import type { ExecEvents, ExecStart } from '@/exec/host';
 import type { Entry, SearchQuery, SearchResult } from '@/runtime/host/files';
 import type { Connection, NifBuild } from '@/runtime/host/node';
+import type { GitOptions, GitOutput } from '@/runtime/host/git';
 import { open as openStore, serveStore, sharedRecords } from '@/runtime/overlay';
 import { PortConnection } from '@/runtime/portConnection';
 import { postgres } from '@/runtime/postgres';
@@ -45,6 +46,7 @@ import {
 } from '@/project/lib/previewChannel';
 import { disposeTerminals } from '@/project/lib/terminal-handle';
 import { HIDDEN, WORK, useStore } from '@/project/lib/store';
+import { baseline } from '@/project/lib/git';
 import { filesStore, pgliteDataDir, SHARED_STORE } from '@/shared/lib/storage';
 import type { KeptRecord } from '@/runtime/overlay';
 import { getProject, seedTaken, takeSeed, updateProject } from '@/shared/lib/projects';
@@ -133,6 +135,11 @@ const files = {
   rename: (from: string, to: string) => running().call<void>('rename', [from, to]),
   flush: () => (exec ? exec.call<void>('flush') : Promise.resolve()),
 };
+
+// git for the IDE itself (runtime/git.ts): a command's status and output,
+// one command at a time.
+export const git = (args: string[], options: GitOptions = {}) =>
+  running().call<GitOutput>('git', [args, options]);
 
 // A terminal's output; what came before it subscribed is replayed.
 export function onOutput(id: number, listener: Output): () => void {
@@ -772,6 +779,18 @@ export async function start(workspaceKind: WorkspaceKind, id: string | null): Pr
     );
     if (signal.aborted) return false;
     sharing();
+    // A repository from the start (docs/git.md): the files as they came
+    // are its baseline. A template's are, before a link's changes go over
+    // them; an imported folder's (a link's over the empty template) are,
+    // once they are there.
+    const repository = async () => {
+      if (!id) return;
+      await baseline(git, files.stat, (path) => files.list(path)).catch((error) =>
+        console.warn('playground: no baseline commit', error),
+      );
+    };
+    await repository();
+    if (signal.aborted) return false;
     // A project from a link: its changes, before anything runs.
     const seed = id ? await takeSeed(id) : null;
     if (signal.aborted) return false;
@@ -780,6 +799,8 @@ export async function start(workspaceKind: WorkspaceKind, id: string | null): Pr
       await rpc.call('applyShared', [seed]);
       if (signal.aborted) return false;
       await seedTaken(id);
+      if (signal.aborted) return false;
+      await repository();
       if (signal.aborted) return false;
     }
     // The tree before start returns: a live session resumed next welcomes
@@ -805,6 +826,7 @@ export async function start(workspaceKind: WorkspaceKind, id: string | null): Pr
       playground: {
         database,
         files,
+        git,
         sessions,
         get node() {
           return sessions.get(FIRST_SESSION)?.node;

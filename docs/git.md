@@ -26,16 +26,33 @@ blame, …), which a reimplementation would chase forever. isomorphic-git
 
 ### A baseline commit
 
-Each project starts as a repository, so a diff always has a base:
+Each project with files starts as a repository, so a diff always has a
+base: on its first start (and on the first start of a project from
+before there was git), the IDE runs `git init -b main`, `git add -A`
+and commits the files as they came, **Baseline**, by "Playground"; the
+ref `refs/playground/baseline` keeps it for "All changes".
 
-- **Empty project:** `git init` with no commit; the first diff is against
-  the empty tree. `git clone URL .` takes over a `.git` with no commits.
-- **Phoenix project:** a first commit holding the template. The build can
-  ship its objects with the template, so nothing is hashed when a project
-  starts.
+- **Phoenix project:** the template's files, before a link's changes go
+  over them (the app's own `.gitignore` leaves out `deps/` and
+  `_build/`). Hashing them on the page is quick (some dozens of files),
+  so the build ships no objects.
+- **A folder opened as a project:** its files, once they are there (a
+  link's changes over the empty template).
+- **Empty project:** no repository. `git clone URL .` takes an empty
+  directory only, so `git init` (or the changes view's *Initialize*) is
+  the user's.
 
 This is also what a share could become: the commits over the baseline
 instead of whole changed files ([projects.md](projects.md#sharing)).
+
+### The IDE's git
+
+The page's own commands (the baseline, the changes view) run in a worker
+of their own (`runtime/git.ts`, started by the exec frame on the first
+`git` call): git.wasm over the project's files (files.js), with no node,
+no shell and no BEAM, one command at a time, its output whole
+(`playground.git(args, {cwd, env, stdin})`). One at a time, the IDE's
+commands never race each other for `index.lock`.
 
 ## A diff view for review
 
@@ -338,6 +355,9 @@ status, and a pipeline's compound commands ([runtime.md](runtime.md#the-shell-wo
   `ls-remote` from GitHub, GitLab and Codeberg through the proxy, SSH
   addresses as HTTPS; a host the proxy does not serve is refused by name,
   and push is refused. Progress as git prints it, as it is git's.
+- **A baseline commit** for each project with files, and **the IDE's
+  git** (a worker of its own) to run git for the page
+  ([above](#the-ides-git)).
 - **A node's git** is git.wasm too: Mix's git dependencies (`fetch
   --depth`, sparse checkout, the lock's check).
 - **The shell runs the page's programs** (`tailwind`, `esbuild`, `node`,
