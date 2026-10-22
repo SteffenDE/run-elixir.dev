@@ -42,15 +42,9 @@ Gleam's own.
   this in WASI. A relative working directory (Gleam passes `./`) is
   resolved against the process's own, since the host takes only
   absolute ones.
-- **Compiling Erlang:** Gleam keeps one `escript` and writes it a request
-  per package on its standard input. A node started as a child reads
-  no piped input (`runBeam` gives it the terminal's), so in WASI each
-  package is an `escript` of its own: the request is its argument (the
-  template, `gleam@@compile.erl`, takes one request from `argv`), and its
-  output is read to its end. The node has already ended when Gleam reads,
-  because a node holds the worker while it runs. The eager start
-  (`initialise_beam_compiler`) does nothing, since nothing would end it.
-  Each package costs a node's start: the project's own compile shows "Compiled in 1.03s".
+- **Compiling Erlang** is Gleam's own: one `escript` for the build, a
+  request per package on its standard input, which a node reads as it
+  comes ([runtime.md](runtime.md#processes-processests)).
 - **HTTP** (`compiler-cli/src/wasi_http.rs`): reqwest has no WASI. Each
   request is a `playground-fetch METHOD URL` process: Gleam writes the
   headers, an empty line and the body, and reads the status, headers, an
@@ -86,16 +80,14 @@ by name.
 ## EUnit
 
 gleeunit, `gleam new`'s test runner, runs EUnit, which `beam/build.sh`
-leaves out (`--without-eunit`). `runtime/build.py` now installs the host's
-`lib/eunit` (`ebin`, `include`), and stops if the host's OTP is not the
-BEAM's.
+now builds with OTP (it was `--without-eunit`).
 
 ## Timing (Chromium, this machine)
 
-The whole spec takes about 12–14 s in each browser: `gleam new`, two
+The whole spec takes about 11–13 s in each browser: `gleam new`, two
 packages from Hex (about 0.5 s), compiling gleam_stdlib, gleeunit and the
-project (one node each), running it twice, `gleam test` and `gleam
-format`.
+project (one escript node for the build), running it twice, `gleam test`
+and `gleam format`.
 
 ## Not done
 
@@ -110,8 +102,5 @@ format`.
   answer.
 - **Git dependencies:** these run `git` through `crate::processes`, which
   should work (git.wasm). Not tried.
-- **A persistent compiler node** would save a node's start per package.
-  It needs a node that reads a pipe as it comes ([runtime.md](runtime.md#processes-processests):
-  "a node as a child streams neither its input…").
 - **The Node harness** (`node.ts`) has no `playground-fetch`, and no gate
   job builds gleam.wasm.

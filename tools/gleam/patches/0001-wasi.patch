@@ -61,10 +61,10 @@ index 107ab1e..1caad1e 100644
  # Setting file modification times for tests
  filetime = "0.2"
 diff --git a/compiler-cli/src/beam_compiler.rs b/compiler-cli/src/beam_compiler.rs
-index 2d70f1a..0097f07 100644
+index 2d70f1a..089c503 100644
 --- a/compiler-cli/src/beam_compiler.rs
 +++ b/compiler-cli/src/beam_compiler.rs
-@@ -9,17 +9,19 @@ use gleam_core::{
+@@ -9,11 +9,11 @@ use gleam_core::{
  };
  
  use crate::fs::get_os;
@@ -74,59 +74,10 @@ index 2d70f1a..0097f07 100644
      collections::HashSet,
      io::{self, BufRead, BufReader, Write},
 -    process::{Child, ChildStdin, ChildStdout},
-+
  };
  
  use camino::{Utf8Path, Utf8PathBuf};
- use itertools::Itertools;
- 
- #[derive(Debug)]
-+#[cfg_attr(target_os = "wasi", allow(dead_code))]
- pub struct BeamCompilerInstance {
-     process: Child,
-     stdin: Option<ChildStdin>,
-@@ -29,6 +31,7 @@ pub struct BeamCompilerInstance {
- }
- 
- impl BeamCompilerInstance {
-+    #[cfg_attr(target_os = "wasi", allow(dead_code))]
-     pub fn compile(
-         &mut self,
-         out: &Utf8Path,
-@@ -46,15 +49,7 @@ impl BeamCompilerInstance {
-         }
- 
-         // Prepare work to send to the BEAM instance.
--        let args = format!(
--            "{{\"{}\", \"{}\", [\"{}\"]}}",
--            escape_path(lib),
--            escape_path(out.join("ebin")),
--            modules
--                .iter()
--                .map(|module| escape_path(out.join(paths::ARTEFACT_DIRECTORY_NAME).join(module)))
--                .join("\", \"")
--        );
-+        let args = request(out, lib, modules);
- 
-         tracing::debug!(args=?args, "call_beam_compiler");
- 
-@@ -64,7 +59,6 @@ impl BeamCompilerInstance {
-                 reason: ShellCommandFailureReason::IoError(error.kind()),
-             }
-         })?;
--
-         let mut buf = String::new();
-         while let (Ok(_), Ok(None)) = (self.stdout.read_line(&mut buf), self.process.try_wait()) {
-             match buf.trim() {
-@@ -93,6 +87,7 @@ impl BeamCompilerInstance {
-         })
-     }
- 
-+    #[cfg_attr(target_os = "wasi", allow(dead_code))]
-     pub fn new<IO: FileSystemWriter>(io: &IO) -> Result<Self, Error> {
-         let escript_source = std::include_str!("../templates/gleam@@compile.erl");
-         let escript_file =
-@@ -106,10 +101,10 @@ impl BeamCompilerInstance {
+@@ -106,10 +106,10 @@ impl BeamCompilerInstance {
  
          tracing::trace!(escript_path=?escript_path, "spawn_beam_compiler");
  
@@ -140,85 +91,6 @@ index 2d70f1a..0097f07 100644
              .spawn()
              .map_err(|error| match error.kind() {
                  io::ErrorKind::NotFound => Error::ShellProgramNotFound {
-@@ -134,6 +129,78 @@ impl BeamCompilerInstance {
-     }
- }
- 
-+/// The work for the BEAM instance: the lib, the out directory and the modules.
-+fn request(out: &Utf8Path, lib: &Utf8Path, modules: &HashSet<Utf8PathBuf>) -> String {
-+    format!(
-+        "{{\"{}\", \"{}\", [\"{}\"]}}",
-+        escape_path(lib),
-+        escape_path(out.join("ebin")),
-+        modules
-+            .iter()
-+            .map(|module| escape_path(out.join(paths::ARTEFACT_DIRECTORY_NAME).join(module)))
-+            .join("\", \"")
-+    )
-+}
-+
-+/// The playground's (WebAssembly, WASI), whose nodes read no piped input:
-+/// an escript for each compile, its request as an argument, its output
-+/// read to its end (the node has ended before this runs again).
-+#[cfg(target_os = "wasi")]
-+pub fn compile_once<IO: FileSystemWriter>(
-+    io: &IO,
-+    out: &Utf8Path,
-+    lib: &Utf8Path,
-+    modules: &HashSet<Utf8PathBuf>,
-+    stdio: Stdio,
-+) -> Result<(), Error> {
-+    let escript_source = std::include_str!("../templates/gleam@@compile.erl");
-+    let escript_file =
-+        tempfile::NamedTempFile::new().map_err(|error| Error::CouldNotCreateTempFile {
-+            error: error.to_string(),
-+        })?;
-+    let escript_path =
-+        Utf8PathBuf::from_path_buf(escript_file.path().to_path_buf()).expect("UTF8 temp");
-+    io.write(&escript_path, escript_source)?;
-+
-+    let args = format!("{}.", request(out, lib, modules));
-+    tracing::debug!(args=?args, "call_beam_compiler");
-+    let mut process = crate::processes::Command::new("escript")
-+        .arg(escript_path)
-+        .arg(args)
-+        .stdin(crate::processes::Stdio::null())
-+        .stdout(crate::processes::Stdio::piped())
-+        .spawn()
-+        .map_err(|error| match error.kind() {
-+            io::ErrorKind::NotFound => Error::ShellProgramNotFound {
-+                program: "escript".into(),
-+                os: get_os(),
-+            },
-+            other => Error::ShellCommand {
-+                program: "escript".into(),
-+                reason: ShellCommandFailureReason::IoError(other),
-+            },
-+        })?;
-+    let mut stdout = BufReader::new(process.stdout.take().expect("could not get child stdout"));
-+    let mut result = Err(Error::ShellCommand {
-+        program: "escript".into(),
-+        reason: ShellCommandFailureReason::Unknown,
-+    });
-+    let mut buf = String::new();
-+    while matches!(stdout.read_line(&mut buf), Ok(read) if read > 0) {
-+        match buf.trim() {
-+            "gleam-compile-result-ok" => result = Ok(()),
-+            "gleam-compile-result-error" => {}
-+            _ => match stdio {
-+                Stdio::Inherit => print!("{buf}"),
-+                Stdio::Null => {}
-+            },
-+        }
-+        buf.clear();
-+    }
-+    let _ = process.wait();
-+    result
-+}
-+
- impl Drop for BeamCompilerInstance {
-     fn drop(&mut self) {
-         // closing stdin will cause the BEAM instance to exit.
 diff --git a/compiler-cli/src/build_lock.rs b/compiler-cli/src/build_lock.rs
 index 9e81b95..38eba35 100644
 --- a/compiler-cli/src/build_lock.rs
@@ -463,47 +335,10 @@ index 3998d2d..c5780a9 100644
      let credentials = crate::hex::HexAuthentication::new(&runtime, &http, hex_config.clone())
          .get_or_create_api_credentials()?;
 diff --git a/compiler-cli/src/fs.rs b/compiler-cli/src/fs.rs
-index d3e1a28..c977d2f 100644
+index d3e1a28..7b2bbc0 100644
 --- a/compiler-cli/src/fs.rs
 +++ b/compiler-cli/src/fs.rs
-@@ -90,6 +90,7 @@ pub fn get_distro_str() -> String {
- /// A `FileWriter` implementation that writes to the file system.
- #[derive(Debug, Clone, Default)]
- pub struct ProjectIO {
-+    #[cfg_attr(target_os = "wasi", allow(dead_code))]
-     beam_compiler: Arc<Mutex<Option<BeamCompilerInstance>>>,
- }
- 
-@@ -105,14 +106,21 @@ impl ProjectIO {
-     }
- 
-     pub(crate) fn initialise_beam_compiler(&self) -> Result<(), Error> {
--        let mut guard = self
--            .beam_compiler
--            .lock()
--            .expect("could not lock beam_compiler");
--        if guard.is_none() {
--            *guard = Some(BeamCompilerInstance::new(self)?);
-+        // In the playground each compile starts its own (compile_beam).
-+        #[cfg(target_os = "wasi")]
-+        return Ok(());
-+
-+        #[cfg(not(target_os = "wasi"))]
-+        {
-+            let mut guard = self
-+                .beam_compiler
-+                .lock()
-+                .expect("could not lock beam_compiler");
-+            if guard.is_none() {
-+                *guard = Some(BeamCompilerInstance::new(self)?);
-+            }
-+            Ok(())
-         }
--        Ok(())
-     }
- }
- 
-@@ -230,10 +238,10 @@ impl CommandExecutor for ProjectIO {
+@@ -230,10 +230,10 @@ impl CommandExecutor for ProjectIO {
              stdio,
          } = command;
          tracing::debug!(program=program, args=?args.join(" "), env=?env, cwd=?cwd, "command_exec");
@@ -517,7 +352,7 @@ index d3e1a28..c977d2f 100644
              .envs(env.iter().map(|pair| (&pair.0, &pair.1)))
              .current_dir(cwd.unwrap_or_else(|| Utf8Path::new("./").to_path_buf()))
              .status();
-@@ -256,6 +264,13 @@ impl CommandExecutor for ProjectIO {
+@@ -256,6 +256,13 @@ impl CommandExecutor for ProjectIO {
      }
  }
  
@@ -531,46 +366,7 @@ index d3e1a28..c977d2f 100644
  impl BeamCompilerIO for ProjectIO {
      fn compile_beam(
          &self,
-@@ -264,18 +279,26 @@ impl BeamCompilerIO for ProjectIO {
-         modules: &HashSet<Utf8PathBuf>,
-         stdio: Stdio,
-     ) -> Result<(), Error> {
--        let mut guard = self
--            .beam_compiler
--            .lock()
--            .expect("could not lock beam_compiler");
--
--        match &mut *guard {
--            Some(compiler) => compiler.compile(out, lib, modules, stdio),
--            None => {
--                let mut compiler = BeamCompilerInstance::new(self)?;
--                let result = compiler.compile(out, lib, modules, stdio);
--                *guard = Some(compiler);
--                result
-+        // In the playground each compile is an escript of its own
-+        // (beam_compiler.rs).
-+        #[cfg(target_os = "wasi")]
-+        return crate::beam_compiler::compile_once(self, out, lib, modules, stdio);
-+
-+        #[cfg(not(target_os = "wasi"))]
-+        {
-+            let mut guard = self
-+                .beam_compiler
-+                .lock()
-+                .expect("could not lock beam_compiler");
-+
-+            match &mut *guard {
-+                Some(compiler) => compiler.compile(out, lib, modules, stdio),
-+                None => {
-+                    let mut compiler = BeamCompilerInstance::new(self)?;
-+                    let result = compiler.compile(out, lib, modules, stdio);
-+                    *guard = Some(compiler);
-+                    result
-+                }
-             }
-         }
-     }
-@@ -707,7 +730,11 @@ pub fn symlink_dir(src: impl AsRef<Utf8Path>, dest: impl AsRef<Utf8Path>) -> Res
+@@ -707,7 +714,11 @@ pub fn symlink_dir(src: impl AsRef<Utf8Path>, dest: impl AsRef<Utf8Path>) -> Res
  
      #[cfg(target_family = "windows")]
      let result = std::os::windows::fs::symlink_dir(&src, dest);
@@ -583,7 +379,7 @@ index d3e1a28..c977d2f 100644
      let result = std::os::unix::fs::symlink(&src, dest);
  
      result.map_err(|error| Error::FileIo {
-@@ -807,11 +834,11 @@ fn is_inside_git_work_tree(path: &Utf8Path) -> Result<bool, Error> {
+@@ -807,11 +818,11 @@ fn is_inside_git_work_tree(path: &Utf8Path) -> Result<bool, Error> {
      // Ignore all output, rely on the exit code instead.
      // git will display a fatal error on stderr if rev-parse isn't run inside of a git work tree,
      // so send stderr to /dev/null
@@ -1272,57 +1068,6 @@ index 0000000..016838b
 +    pub stdout: Vec<u8>,
 +    pub stderr: Vec<u8>,
 +}
-diff --git a/compiler-cli/templates/gleam@@compile.erl b/compiler-cli/templates/gleam@@compile.erl
-index 503d324..310672e 100644
---- a/compiler-cli/templates/gleam@@compile.erl
-+++ b/compiler-cli/templates/gleam@@compile.erl
-@@ -4,27 +4,35 @@
- 
- -mode(compile).
- 
--main(_) ->
-+main(Args) ->
-     ok = io:setopts([binary, {encoding, utf8}]),
-     ok = configure_logging(),
--    compile_package_loop().
-+    case Args of
-+        % One request as an argument (the playground's, whose nodes read
-+        % no piped input).
-+        [Request] -> compile_request(Request);
-+        _ -> compile_package_loop()
-+    end.
- 
- compile_package_loop() ->
-     case io:get_line("") of
-         eof -> ok;
-         Line ->
--            Chars = unicode:characters_to_list(Line),
--            {ok, Tokens, _} = erl_scan:string(Chars),
--            {ok, {Lib, Out, Modules}} = erl_parse:parse_term(Tokens),
--            case compile_package(Lib, Out, Modules) of
--                true ->
--                    io:put_chars("gleam-compile-result-ok\n");
--                false ->
--                    io:put_chars("gleam-compile-result-error\n")
--            end,
-+            compile_request(Line),
-             compile_package_loop()
-     end.
- 
-+compile_request(Line) ->
-+    Chars = unicode:characters_to_list(Line),
-+    {ok, Tokens, _} = erl_scan:string(Chars),
-+    {ok, {Lib, Out, Modules}} = erl_parse:parse_term(Tokens),
-+    case compile_package(Lib, Out, Modules) of
-+        true ->
-+            io:put_chars("gleam-compile-result-ok\n");
-+        false ->
-+            io:put_chars("gleam-compile-result-error\n")
-+    end.
-+
- compile_package(Lib, Out, Modules) ->
-     IsElixirModule = fun(Module) ->
-         filename:extension(Module) =:= ".ex"
 diff --git a/compiler-core/src/paths.rs b/compiler-core/src/paths.rs
 index 7c8ac6f..9413734 100644
 --- a/compiler-core/src/paths.rs

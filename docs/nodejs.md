@@ -396,10 +396,10 @@ site does not host Claude Code's files.
   paths to the paths used when opening the descriptors.
   A pipeline's commands run at once, as processes joined by pipes
   ([runtime.md](runtime.md#processes-processests)). `node` streams both
-  ways (`yes | node …`, `node … | head`); a node (`mix`, `elixir`) takes
-  its input whole and cannot wait for room in a pipe: each way, 16 MiB at
-  most ahead of the other end, so `yes | mix …` fails with an error once
-  16 MiB came.
+  ways (`yes | node …`, `node … | head`); a node (`mix`, `elixir`) reads
+  its input as it comes, but cannot wait for room in a pipe for its
+  output: 16 MiB at most ahead of the reader, so `mix … | slow` fails
+  with an error once 16 MiB came.
 - **Search:** `claude` passes `--allowedTools=Glob,Grep` to enable the
   Glob and Grep tools, which use `rg`. Without this flag, the pinned build
   replaces them with bfs and ugrep, embedded in its executable and invoked

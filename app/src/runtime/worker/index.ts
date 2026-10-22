@@ -358,6 +358,8 @@ onmessage = async ({
       cwd: string,
       extra: Record<string, string> = {},
       stdout: (bytes: Uint8Array) => void = (bytes) => say('out', bytes),
+      // Its input and errors when not the terminal's (a process's: hosted).
+      io: { input?: Descriptor | null; stderr?: (bytes: Uint8Array) => void } = {},
     ): Promise<number> => {
       const vars = { ...env, ...extra };
       const network = new Network({
@@ -417,6 +419,7 @@ onmessage = async ({
           memory: sharedMemory(),
           wasm: beamModule,
           stdout,
+          ...io,
         });
       } finally {
         processes.hosting--;
@@ -636,7 +639,10 @@ onmessage = async ({
     const external: Run = async (program, given, at, vars, io) => {
       const found = find(program, given, at);
       if (!found || !('node' in found)) return null;
-      const status = await run(found.node, at, vars, io.stdout ?? undefined);
+      const status = await run(found.node, at, vars, io.stdout ?? undefined, {
+        input: io.input,
+        stderr: io.stderr ?? undefined,
+      });
       if (status === 130) text('\n');
       return status;
     };

@@ -99,3 +99,30 @@ test('a Node.js process reads the terminal: lines, readline, raw keys, a pipe', 
   expect(piped).toContain('in piped');
   expect(piped).toContain('end false');
 });
+
+test("a node reads a pipe's bytes as they come, and a file's, to their end", async ({ page }) => {
+  test.setTimeout(300_000);
+  await newProject(page, 'empty');
+  await prompted(page, 1);
+  // Its whole input, then its end (IO.read(:eof)).
+  expect(
+    await run(
+      page,
+      `echo hello there | elixir -e 'IO.read(:eof) |> String.upcase() |> IO.write()'`,
+    ),
+  ).toContain('HELLO THERE');
+  // Lines as they come: a program writes one, then the next while the node runs.
+  expect(
+    await run(
+      page,
+      `(echo one; sleep 1; echo two) | erl -noshell -eval 'L = fun F(N) -> case io:get_line("") of eof -> io:format("lines ~p~n", [N]), halt(); _ -> F(N + 1) end end, L(0).'`,
+    ),
+  ).toContain('lines 2');
+  // A file's.
+  await writeText(page, '/work/in.txt', '1\n2\n3\n');
+  expect(await run(page, `elixir -e 'IO.stream() |> Enum.count() |> IO.puts()' < in.txt`)).toMatch(
+    /^3$/m,
+  );
+  // The terminal is still its own after: IEx reads typing.
+  expect(await run(page, `elixir -e 'IO.puts(1 + 1)'`)).toMatch(/^2$/m);
+});

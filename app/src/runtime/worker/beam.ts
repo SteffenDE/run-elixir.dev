@@ -5,6 +5,8 @@
 import { beamArgs } from '../beam/args';
 import { startBeam } from '../beam/run';
 import { TreeFs } from '../beam/treefs';
+import { feed } from '../processes';
+import type { Descriptor } from '../wasi/descriptors';
 import type { Dir, Fetch } from '../wasi/fs';
 import type { Network } from '../wasi/net';
 import type { Programs } from '../wasi/process';
@@ -26,7 +28,15 @@ export interface BeamRun {
   // beam.wasm compiled on the page, if it was.
   wasm?: WebAssembly.Module;
   stdout: (bytes: Uint8Array) => void;
+  // Its errors, if not with its output.
+  stderr?: (bytes: Uint8Array) => void;
+  // Its standard input: a pipe or a file, read as it comes (not a
+  // terminal); without it, the page's typing.
+  input?: Descriptor | null;
 }
+
+// Standard input fed ahead of what the node has taken, at most.
+const INPUT_AHEAD = 1024 * 1024;
 
 // The node's memory: shared, and as large as it may grow here (a shared
 // memory reserves its maximum up front, which a phone may not have room
@@ -61,11 +71,11 @@ export async function runBeam(run: BeamRun): Promise<number> {
     programs: run.programs,
     // A port no program listens on (one below Network's ephemeral ones).
     httpsGateway: 49151,
-    tty: true,
+    tty: !run.input,
     size: [channel.size[0], channel.size[1]],
     onMode: (raw) => channel.mode(raw),
     stdout: run.stdout,
-    stderr: run.stdout,
+    stderr: run.stderr ?? run.stdout,
     memory: run.memory ?? undefined,
     wasm: run.wasm,
   });
@@ -76,7 +86,8 @@ export async function runBeam(run: BeamRun): Promise<number> {
   // The page's frames, as they come.
   const take = () => {
     channel.pump();
-    if (channel.input.length) node.input(channel.take(Infinity));
+    // The page's typing is the node's input unless it was given one.
+    if (channel.input.length && !run.input) node.input(channel.take(Infinity));
     if (channel.size !== size) {
       size = channel.size;
       node.resize(size[0], size[1]);
@@ -103,6 +114,17 @@ export async function runBeam(run: BeamRun): Promise<number> {
     }
   };
   void watch();
+  if (run.input)
+    void feed(
+      run.input,
+      (bytes) => (bytes ? node.input(bytes) : node.end()),
+      async () => {
+        while (watching.on && node.backlog() > INPUT_AHEAD)
+          await new Promise((resolve) => setTimeout(resolve, 10));
+      },
+      () => !watching.on,
+      run.shared,
+    );
   try {
     const exit = await node.done;
     return status ?? exit;

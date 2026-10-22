@@ -12,16 +12,16 @@ import type { Descriptor } from '../wasi/descriptors';
 import type { Dir, Fetch } from '../wasi/fs';
 import type { Shared } from '../wasi/shared';
 
-// How a command runs: its input (null: the terminal), and where its output
-// and errors go (null: the terminal). Its exit status, or null when there
-// is no such command.
+// How a command runs: its input (a pipe or a file, read as it comes; null:
+// the terminal), and where its output and errors go (null: the terminal).
+// Its exit status, or null when there is no such command.
 export type Run = (
   program: string,
   args: string[],
   cwd: string,
   env: Record<string, string>,
   io: {
-    input: Uint8Array | null;
+    input: Descriptor | null;
     stdout: ((bytes: Uint8Array) => void) | null;
     stderr: ((bytes: Uint8Array) => void) | null;
   },

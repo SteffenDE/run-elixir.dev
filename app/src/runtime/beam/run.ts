@@ -56,6 +56,8 @@ export interface BeamNode {
   input(bytes: Uint8Array): void;
   // Standard input has ended.
   end(): void;
+  // Bytes of standard input given and not yet in prim_tty's buffer.
+  backlog(): number;
   resize(columns: number, rows: number): void;
   // Stops the node at once, with this status.
   kill(status: number): void;
@@ -248,6 +250,7 @@ export function startBeam(options: BeamOptions): BeamNode {
       ended = true;
       flush();
     },
+    backlog: () => pending.reduce((total, bytes) => total + bytes.length, 0),
     resize(columns, rows) {
       size = [columns, rows];
       if (module && !exited) c('popcornTtyResize', columns, rows);
