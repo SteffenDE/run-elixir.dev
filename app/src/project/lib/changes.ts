@@ -227,6 +227,8 @@ function diffOf(change: Change, patch: string | undefined, contents: Map<string,
     isPartial: true,
     additionLines: [],
     deletionLines: [],
+    additionCharacterCount: 0,
+    deletionCharacterCount: 0,
   };
   return empty;
 }
