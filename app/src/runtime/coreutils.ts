@@ -6,7 +6,8 @@
 // programs built for WASI run the same way, each its own module
 // (PROGRAMS: ripgrep's rg, tools/ripgrep/build.py; git, tools/git/build.py; GNU's sed,
 // grep, diffutils, awk and find, tools/sed/build.py, tools/grep/build.py,
-// tools/diffutils/build.py, tools/gawk/build.py, tools/findutils/build.py).
+// tools/diffutils/build.py, tools/gawk/build.py, tools/findutils/build.py;
+// Gleam's gleam, tools/gleam/build.py).
 import { WASI } from './wasi';
 import type { Fetch } from './wasi/fs';
 import { Process, type Program, type Programs } from './wasi/process';
@@ -38,6 +39,7 @@ export const PROGRAMS: Record<string, string> = {
   awk: 'gawk.wasm',
   gawk: 'gawk.wasm',
   find: 'find.wasm',
+  gleam: 'gleam.wasm',
 };
 
 // A tool of coreutils' or a program of PROGRAMS'.

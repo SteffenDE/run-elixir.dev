@@ -35,6 +35,7 @@ JavaScript.
 | `worker/brush.ts` | worker | The terminal's shell: brush, built to WebAssembly, and its host (JSPI). |
 | `processes.ts` | worker, Node | A worker's processes: programs built for WASI (and the host's) running at once as coroutines under JSPI, their descriptors shared, pipes between them ([below](#processes-processests)). |
 | `git-remote.ts` | worker, Node | git's remote helper for HTTPS (`git remote-https`): protocol v2's `stateless-connect` through the site's proxy, as a process ([git.md](git.md#gitwasm-git-itself)). |
+| `playground-fetch.ts` | worker | `playground-fetch METHOD URL`: one HTTP request by the worker's `fetch()` for programs built for WASI (gleam's), as a process; repo.hex.pm through the site's proxy ([gleam.md](gleam.md#playground-fetch-runtimeplayground-fetchts)). |
 | `sh.ts` | worker, page | Command lines split into words; `&&`-joined commands for the Node harness's `sh -c` (with a page, `sh -c` is brush). |
 | `programs.ts` | worker, Node | `git` (as far as Mix asks), `make` (a package's NIF library built to WebAssembly, the site's or the backend's), and stubs for `esbuild` and `tailwind` (the page's replace them; the Node harness keeps them). |
 | `nif.ts` | worker, Node | NIF libraries built to WebAssembly, each in an instance beside the node. |

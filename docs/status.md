@@ -87,6 +87,10 @@ chunks; the same memory.
   UDP and names reach any host, each project asked first; Erlang
   distribution to a node in the tailnet; a project's server shared in
   the tailnet. Tried against Headscale.
+- **Gleam** (a spike, [gleam.md](gleam.md)): Gleam's own `gleam` 1.19.2
+  in WebAssembly (WASI). `gleam new`, packages from Hex, `gleam run`
+  and `gleam test` (gleeunit, over EUnit) on the node, and `gleam format`,
+  in Chromium, Firefox and WebKit.
 - **Node.js** ([nodejs.md](nodejs.md)): `node`, `npm` and `npx` on the
   page's own JavaScript engine; a React app built and served by Vite;
   Pi, a coding agent.

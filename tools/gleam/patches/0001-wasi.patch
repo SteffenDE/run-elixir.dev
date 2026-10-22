@@ -1,0 +1,1348 @@
+diff --git a/compiler-cli/Cargo.toml b/compiler-cli/Cargo.toml
+index 107ab1e..1caad1e 100644
+--- a/compiler-cli/Cargo.toml
++++ b/compiler-cli/Cargo.toml
+@@ -15,27 +15,13 @@ gleam-core = { path = "../compiler-core" }
+ gleam-format = { path = "../format" }
+ # The language server
+ gleam-language-server = { path = "../language-server" }
+-# OS SIGINT and SIGTERM signal handling
+-ctrlc = { version = "3", features = ["termination"] }
+-# Allow user to type in sensitive information without showing it in the shell
+-rpassword = "7"
+-# Async runtime
+-tokio = { version = "1", features = ["rt", "rt-multi-thread"] }
+ # Further file system functions (i.e. copy directory)
+ fs_extra = "1"
+ tracing-subscriber = { version = "0.3.23", features = ["fmt", "env-filter"] }
+-# HTTP client
+-reqwest = { version = "^0.13", default-features = false, features = ["rustls"] }
+-# System trust store loading
+-rustls-native-certs = "0.8"
+ # Checksums
+ sha2 = "0"
+-# Getting hostname
+-hostname = "0"
+ # TOML parser/editor that preserves comments & formatting
+ toml_edit = "0"
+-# File locking
+-fslock = "0"
+ # Provides a way to determine if two files are the same using filesystem node ids
+ same-file = "1"
+ # Creation of zip files
+@@ -57,7 +43,6 @@ imbl.workspace = true
+ itertools.workspace = true
+ lsp-server.workspace = true
+ lsp-types.workspace = true
+-opener.workspace = true
+ pubgrub.workspace = true
+ regex.workspace = true
+ serde.workspace = true
+@@ -70,6 +55,21 @@ toml.workspace = true
+ tracing.workspace = true
+ xxhash-rust.workspace = true
+ 
++# Not in WebAssembly (WASI): the playground's build has its own processes,
++# HTTP and Ctrl+C.
++[target.'cfg(not(target_os = "wasi"))'.dependencies]
++ctrlc = { version = "3", features = ["termination"] }
++rpassword = "7"
++tokio = { version = "1", features = ["rt", "rt-multi-thread"] }
++reqwest = { version = "^0.13", default-features = false, features = ["rustls"] }
++rustls-native-certs = "0.8"
++hostname = "0"
++fslock = "0"
++opener.workspace = true
++
++[target.'cfg(target_os = "wasi")'.dependencies]
++tokio = { version = "1", features = ["rt"] }
++
+ [dev-dependencies]
+ # Setting file modification times for tests
+ filetime = "0.2"
+diff --git a/compiler-cli/src/beam_compiler.rs b/compiler-cli/src/beam_compiler.rs
+index 2d70f1a..0097f07 100644
+--- a/compiler-cli/src/beam_compiler.rs
++++ b/compiler-cli/src/beam_compiler.rs
+@@ -9,17 +9,19 @@ use gleam_core::{
+ };
+ 
+ use crate::fs::get_os;
++use crate::processes::{Child, ChildStdin, ChildStdout};
+ 
+ use std::{
+     collections::HashSet,
+     io::{self, BufRead, BufReader, Write},
+-    process::{Child, ChildStdin, ChildStdout},
++
+ };
+ 
+ use camino::{Utf8Path, Utf8PathBuf};
+ use itertools::Itertools;
+ 
+ #[derive(Debug)]
++#[cfg_attr(target_os = "wasi", allow(dead_code))]
+ pub struct BeamCompilerInstance {
+     process: Child,
+     stdin: Option<ChildStdin>,
+@@ -29,6 +31,7 @@ pub struct BeamCompilerInstance {
+ }
+ 
+ impl BeamCompilerInstance {
++    #[cfg_attr(target_os = "wasi", allow(dead_code))]
+     pub fn compile(
+         &mut self,
+         out: &Utf8Path,
+@@ -46,15 +49,7 @@ impl BeamCompilerInstance {
+         }
+ 
+         // Prepare work to send to the BEAM instance.
+-        let args = format!(
+-            "{{\"{}\", \"{}\", [\"{}\"]}}",
+-            escape_path(lib),
+-            escape_path(out.join("ebin")),
+-            modules
+-                .iter()
+-                .map(|module| escape_path(out.join(paths::ARTEFACT_DIRECTORY_NAME).join(module)))
+-                .join("\", \"")
+-        );
++        let args = request(out, lib, modules);
+ 
+         tracing::debug!(args=?args, "call_beam_compiler");
+ 
+@@ -64,7 +59,6 @@ impl BeamCompilerInstance {
+                 reason: ShellCommandFailureReason::IoError(error.kind()),
+             }
+         })?;
+-
+         let mut buf = String::new();
+         while let (Ok(_), Ok(None)) = (self.stdout.read_line(&mut buf), self.process.try_wait()) {
+             match buf.trim() {
+@@ -93,6 +87,7 @@ impl BeamCompilerInstance {
+         })
+     }
+ 
++    #[cfg_attr(target_os = "wasi", allow(dead_code))]
+     pub fn new<IO: FileSystemWriter>(io: &IO) -> Result<Self, Error> {
+         let escript_source = std::include_str!("../templates/gleam@@compile.erl");
+         let escript_file =
+@@ -106,10 +101,10 @@ impl BeamCompilerInstance {
+ 
+         tracing::trace!(escript_path=?escript_path, "spawn_beam_compiler");
+ 
+-        let mut process = std::process::Command::new("escript")
++        let mut process = crate::processes::Command::new("escript")
+             .arg(escript_path)
+-            .stdin(std::process::Stdio::piped())
+-            .stdout(std::process::Stdio::piped())
++            .stdin(crate::processes::Stdio::piped())
++            .stdout(crate::processes::Stdio::piped())
+             .spawn()
+             .map_err(|error| match error.kind() {
+                 io::ErrorKind::NotFound => Error::ShellProgramNotFound {
+@@ -134,6 +129,78 @@ impl BeamCompilerInstance {
+     }
+ }
+ 
++/// The work for the BEAM instance: the lib, the out directory and the modules.
++fn request(out: &Utf8Path, lib: &Utf8Path, modules: &HashSet<Utf8PathBuf>) -> String {
++    format!(
++        "{{\"{}\", \"{}\", [\"{}\"]}}",
++        escape_path(lib),
++        escape_path(out.join("ebin")),
++        modules
++            .iter()
++            .map(|module| escape_path(out.join(paths::ARTEFACT_DIRECTORY_NAME).join(module)))
++            .join("\", \"")
++    )
++}
++
++/// The playground's (WebAssembly, WASI), whose nodes read no piped input:
++/// an escript for each compile, its request as an argument, its output
++/// read to its end (the node has ended before this runs again).
++#[cfg(target_os = "wasi")]
++pub fn compile_once<IO: FileSystemWriter>(
++    io: &IO,
++    out: &Utf8Path,
++    lib: &Utf8Path,
++    modules: &HashSet<Utf8PathBuf>,
++    stdio: Stdio,
++) -> Result<(), Error> {
++    let escript_source = std::include_str!("../templates/gleam@@compile.erl");
++    let escript_file =
++        tempfile::NamedTempFile::new().map_err(|error| Error::CouldNotCreateTempFile {
++            error: error.to_string(),
++        })?;
++    let escript_path =
++        Utf8PathBuf::from_path_buf(escript_file.path().to_path_buf()).expect("UTF8 temp");
++    io.write(&escript_path, escript_source)?;
++
++    let args = format!("{}.", request(out, lib, modules));
++    tracing::debug!(args=?args, "call_beam_compiler");
++    let mut process = crate::processes::Command::new("escript")
++        .arg(escript_path)
++        .arg(args)
++        .stdin(crate::processes::Stdio::null())
++        .stdout(crate::processes::Stdio::piped())
++        .spawn()
++        .map_err(|error| match error.kind() {
++            io::ErrorKind::NotFound => Error::ShellProgramNotFound {
++                program: "escript".into(),
++                os: get_os(),
++            },
++            other => Error::ShellCommand {
++                program: "escript".into(),
++                reason: ShellCommandFailureReason::IoError(other),
++            },
++        })?;
++    let mut stdout = BufReader::new(process.stdout.take().expect("could not get child stdout"));
++    let mut result = Err(Error::ShellCommand {
++        program: "escript".into(),
++        reason: ShellCommandFailureReason::Unknown,
++    });
++    let mut buf = String::new();
++    while matches!(stdout.read_line(&mut buf), Ok(read) if read > 0) {
++        match buf.trim() {
++            "gleam-compile-result-ok" => result = Ok(()),
++            "gleam-compile-result-error" => {}
++            _ => match stdio {
++                Stdio::Inherit => print!("{buf}"),
++                Stdio::Null => {}
++            },
++        }
++        buf.clear();
++    }
++    let _ = process.wait();
++    result
++}
++
+ impl Drop for BeamCompilerInstance {
+     fn drop(&mut self) {
+         // closing stdin will cause the BEAM instance to exit.
+diff --git a/compiler-cli/src/build_lock.rs b/compiler-cli/src/build_lock.rs
+index 9e81b95..38eba35 100644
+--- a/compiler-cli/src/build_lock.rs
++++ b/compiler-cli/src/build_lock.rs
+@@ -2,10 +2,14 @@
+ // SPDX-FileCopyrightText: 2022 The Gleam contributors
+ 
+ use camino::Utf8PathBuf;
++#[cfg(not(target_os = "wasi"))]
+ use gleam_core::{
+-    Error, Result,
+-    build::{Mode, Target, Telemetry},
++    Error,
+     error::{FileIoAction, FileIoCause, FileKind},
++};
++use gleam_core::{
++    Result,
++    build::{Mode, Target, Telemetry},
+     paths::ProjectPaths,
+ };
+ use strum::IntoEnumIterator;
+@@ -53,6 +57,14 @@ impl BuildLock {
+ 
+         crate::fs::mkdir(&self.directory)?;
+ 
++        // WASI has no file locks: the playground runs one build at a time.
++        #[cfg(target_os = "wasi")]
++        {
++            let _ = telemetry;
++            return Ok(Guard(()));
++        }
++
++        #[cfg(not(target_os = "wasi"))]
+         let mut file =
+             fslock::LockFile::open(lock_path.as_str()).map_err(|error| Error::FileIo {
+                 kind: FileKind::File,
+@@ -61,6 +73,7 @@ impl BuildLock {
+                 cause: FileIoCause::std_io(error),
+             })?;
+ 
++        #[cfg(not(target_os = "wasi"))]
+         let lock_error = |error: fslock::Error| Error::FileIo {
+             kind: FileKind::File,
+             action: FileIoAction::Lock,
+@@ -68,11 +81,13 @@ impl BuildLock {
+             cause: FileIoCause::std_io(error),
+         };
+ 
++        #[cfg(not(target_os = "wasi"))]
+         if !file.try_lock_with_pid().map_err(lock_error)? {
+             telemetry.waiting_for_build_directory_lock();
+             file.lock_with_pid().map_err(lock_error)?;
+         }
+ 
++        #[cfg(not(target_os = "wasi"))]
+         Ok(Guard(file))
+     }
+ 
+@@ -96,7 +111,10 @@ impl BuildLock {
+ pub(crate) struct Guard(
+     // False positive. This is used in `drop`. Presumably the lint error is a
+     // bug in clippy.
+-    #[expect(dead_code)] fslock::LockFile,
++    #[cfg(not(target_os = "wasi"))]
++    #[expect(dead_code)]
++    fslock::LockFile,
++    #[cfg(target_os = "wasi")] (),
+ );
+ 
+ #[test]
+diff --git a/compiler-cli/src/cli.rs b/compiler-cli/src/cli.rs
+index 1f0bb6a..42eb105 100644
+--- a/compiler-cli/src/cli.rs
++++ b/compiler-cli/src/cli.rs
+@@ -94,7 +94,7 @@ pub fn confirm_with_text(response: &str) -> Result<bool, Error> {
+ 
+ pub fn ask_password(question: &str) -> Result<EcoString, Error> {
+     let prompt = format!("{question} (will not be printed as you type): ");
+-    rpassword::prompt_password(prompt)
++    read_password(&prompt)
+         .map_err(|error| Error::StandardIo {
+             action: StandardIoAction::Read,
+             err: Some(error.kind()),
+@@ -263,3 +263,19 @@ fn color_choice() -> ColorChoice {
+         ColorChoice::Never
+     }
+ }
++
++#[cfg(not(target_os = "wasi"))]
++fn read_password(prompt: &str) -> std::io::Result<String> {
++    rpassword::prompt_password(prompt)
++}
++
++// WASI has no terminal modes: the password is read as a line.
++#[cfg(target_os = "wasi")]
++fn read_password(prompt: &str) -> std::io::Result<String> {
++    use std::io::Write;
++    print!("{prompt}");
++    std::io::stdout().flush()?;
++    let mut line = String::new();
++    let _ = std::io::stdin().read_line(&mut line)?;
++    Ok(line)
++}
+diff --git a/compiler-cli/src/dependencies.rs b/compiler-cli/src/dependencies.rs
+index ee21653..deaf5b9 100644
+--- a/compiler-cli/src/dependencies.rs
++++ b/compiler-cli/src/dependencies.rs
+@@ -7,7 +7,6 @@ use std::{
+     cell::RefCell,
+     collections::{HashMap, HashSet},
+     io::ErrorKind,
+-    process::Command,
+     rc::Rc,
+     time::Instant,
+ };
+@@ -37,6 +36,7 @@ pub use dependency_manager::DependencyManagerConfig;
+ #[cfg(test)]
+ mod tests;
+ 
++use crate::processes::Command;
+ use crate::{
+     TreeOptions,
+     build_lock::{BuildLock, Guard},
+@@ -96,7 +96,7 @@ pub fn tree(paths: &ProjectPaths, options: TreeOptions) -> Result<()> {
+ }
+ 
+ fn get_manifest_details(paths: &ProjectPaths) -> Result<(PackageConfig, Manifest)> {
+-    let runtime = tokio::runtime::Runtime::new().expect("Unable to start Tokio async runtime");
++    let runtime = crate::new_runtime().expect("Unable to start Tokio async runtime");
+     let config = crate::config::root_config(paths)?;
+     let package_fetcher = PackageFetcher::new(runtime.handle().clone());
+     let dependency_manager = DependencyManagerConfig {
+@@ -226,7 +226,7 @@ pub fn outdated(paths: &ProjectPaths) -> Result<()> {
+         .filter(|package| matches!(package.source, ManifestPackageSource::Hex { .. }))
+         .count();
+ 
+-    let runtime = tokio::runtime::Runtime::new().expect("Unable to start Tokio async runtime");
++    let runtime = crate::new_runtime().expect("Unable to start Tokio async runtime");
+     let package_fetcher = PackageFetcher::new(runtime.handle().clone());
+ 
+     let version_updates = dependency::check_for_version_updates(&manifest, &package_fetcher);
+@@ -423,7 +423,7 @@ pub fn resolve_and_download<Telem: Telemetry>(
+     config: DependencyManagerConfig,
+ ) -> Result<Manifest> {
+     // Start event loop so we can run async functions to call the Hex API
+-    let runtime = tokio::runtime::Runtime::new().expect("Unable to start Tokio async runtime");
++    let runtime = crate::new_runtime().expect("Unable to start Tokio async runtime");
+     let package_fetcher = PackageFetcher::new(runtime.handle().clone());
+ 
+     let dependency_manager = config.into_dependency_manager(
+@@ -1088,7 +1088,7 @@ fn resolve_git_path_package(
+     Ok((package_path, repo_path))
+ }
+ 
+-fn execute_command(command: &mut Command) -> Result<std::process::Output> {
++fn execute_command(command: &mut Command) -> Result<crate::processes::Output> {
+     let result = command.output();
+     match result {
+         Ok(output) if output.status.success() => Ok(output),
+@@ -1128,7 +1128,7 @@ fn git_io_error(error: std::io::Error) -> Error {
+ }
+ 
+ /// Parse the trimmed UTF-8 stdout of a `git` command.
+-fn git_stdout(output: std::process::Output) -> EcoString {
++fn git_stdout(output: crate::processes::Output) -> EcoString {
+     String::from_utf8(output.stdout)
+         .expect("Output should be UTF-8")
+         .trim()
+@@ -1806,7 +1806,37 @@ impl TarUnpacker for Untar {
+         path: &Utf8Path,
+         mut archive: tar::Archive<GzDecoder<tar::Entry<'_, WrappedReader>>>,
+     ) -> std::io::Result<()> {
+-        archive.unpack(path)
++        #[cfg(not(target_os = "wasi"))]
++        return archive.unpack(path);
++        // tar sets no permissions in WebAssembly, and fails for trying:
++        // directories and files alone, as their paths are given.
++        #[cfg(target_os = "wasi")]
++        {
++            for entry in archive.entries()? {
++                let mut entry = entry?;
++                let relative = entry.path()?.into_owned();
++                if relative.is_absolute()
++                    || relative
++                        .components()
++                        .any(|part| matches!(part, std::path::Component::ParentDir))
++                {
++                    continue;
++                }
++                let destination = path.as_std_path().join(&relative);
++                match entry.header().entry_type() {
++                    tar::EntryType::Directory => std::fs::create_dir_all(&destination)?,
++                    tar::EntryType::Regular | tar::EntryType::Continuous => {
++                        if let Some(parent) = destination.parent() {
++                            std::fs::create_dir_all(parent)?;
++                        }
++                        let mut file = std::fs::File::create(&destination)?;
++                        let _ = std::io::copy(&mut entry, &mut file)?;
++                    }
++                    _ => {}
++                }
++            }
++            Ok(())
++        }
+     }
+ }
+ 
+diff --git a/compiler-cli/src/docs.rs b/compiler-cli/src/docs.rs
+index 3998d2d..c5780a9 100644
+--- a/compiler-cli/src/docs.rs
++++ b/compiler-cli/src/docs.rs
+@@ -22,7 +22,7 @@ use gleam_core::{
+ };
+ 
+ pub fn remove(package: String, version: String) -> Result<()> {
+-    let runtime = tokio::runtime::Runtime::new().expect("Unable to start Tokio async runtime");
++    let runtime = crate::new_runtime().expect("Unable to start Tokio async runtime");
+     let http = HttpClient::new();
+     let hex_config = hexpm::Config::new();
+     let credentials = crate::hex::HexAuthentication::new(&runtime, &http, hex_config.clone())
+@@ -137,10 +137,13 @@ pub fn build(paths: &ProjectPaths, options: BuildOptions) -> Result<()> {
+ /// For the docs this will generally be a browser (unless some other program is
+ /// configured as the default for `.html` files).
+ fn open_docs(path: &Utf8Path) -> Result<()> {
++    #[cfg(not(target_os = "wasi"))]
+     opener::open(path).map_err(|error| Error::FailedToOpenDocs {
+         path: path.to_path_buf(),
+         error: error.to_string(),
+     })?;
++    #[cfg(target_os = "wasi")]
++    println!("The docs are at {path}");
+ 
+     Ok(())
+ }
+@@ -185,7 +188,7 @@ pub(crate) fn build_documentation(
+ pub fn publish(paths: &ProjectPaths) -> Result<()> {
+     let config = crate::config::root_config(paths)?;
+     let http = HttpClient::new();
+-    let runtime = tokio::runtime::Runtime::new().expect("Unable to start Tokio async runtime");
++    let runtime = crate::new_runtime().expect("Unable to start Tokio async runtime");
+     let hex_config = hexpm::Config::new();
+     let credentials = crate::hex::HexAuthentication::new(&runtime, &http, hex_config.clone())
+         .get_or_create_api_credentials()?;
+diff --git a/compiler-cli/src/fs.rs b/compiler-cli/src/fs.rs
+index d3e1a28..c977d2f 100644
+--- a/compiler-cli/src/fs.rs
++++ b/compiler-cli/src/fs.rs
+@@ -90,6 +90,7 @@ pub fn get_distro_str() -> String {
+ /// A `FileWriter` implementation that writes to the file system.
+ #[derive(Debug, Clone, Default)]
+ pub struct ProjectIO {
++    #[cfg_attr(target_os = "wasi", allow(dead_code))]
+     beam_compiler: Arc<Mutex<Option<BeamCompilerInstance>>>,
+ }
+ 
+@@ -105,14 +106,21 @@ impl ProjectIO {
+     }
+ 
+     pub(crate) fn initialise_beam_compiler(&self) -> Result<(), Error> {
+-        let mut guard = self
+-            .beam_compiler
+-            .lock()
+-            .expect("could not lock beam_compiler");
+-        if guard.is_none() {
+-            *guard = Some(BeamCompilerInstance::new(self)?);
++        // In the playground each compile starts its own (compile_beam).
++        #[cfg(target_os = "wasi")]
++        return Ok(());
++
++        #[cfg(not(target_os = "wasi"))]
++        {
++            let mut guard = self
++                .beam_compiler
++                .lock()
++                .expect("could not lock beam_compiler");
++            if guard.is_none() {
++                *guard = Some(BeamCompilerInstance::new(self)?);
++            }
++            Ok(())
+         }
+-        Ok(())
+     }
+ }
+ 
+@@ -230,10 +238,10 @@ impl CommandExecutor for ProjectIO {
+             stdio,
+         } = command;
+         tracing::debug!(program=program, args=?args.join(" "), env=?env, cwd=?cwd, "command_exec");
+-        let result = std::process::Command::new(&program)
++        let result = crate::processes::Command::new(&program)
+             .args(args)
+-            .stdin(stdio.get_process_stdio())
+-            .stdout(stdio.get_process_stdio())
++            .stdin(process_stdio(stdio))
++            .stdout(process_stdio(stdio))
+             .envs(env.iter().map(|pair| (&pair.0, &pair.1)))
+             .current_dir(cwd.unwrap_or_else(|| Utf8Path::new("./").to_path_buf()))
+             .status();
+@@ -256,6 +264,13 @@ impl CommandExecutor for ProjectIO {
+     }
+ }
+ 
++fn process_stdio(stdio: Stdio) -> crate::processes::Stdio {
++    match stdio {
++        Stdio::Inherit => crate::processes::Stdio::inherit(),
++        Stdio::Null => crate::processes::Stdio::null(),
++    }
++}
++
+ impl BeamCompilerIO for ProjectIO {
+     fn compile_beam(
+         &self,
+@@ -264,18 +279,26 @@ impl BeamCompilerIO for ProjectIO {
+         modules: &HashSet<Utf8PathBuf>,
+         stdio: Stdio,
+     ) -> Result<(), Error> {
+-        let mut guard = self
+-            .beam_compiler
+-            .lock()
+-            .expect("could not lock beam_compiler");
+-
+-        match &mut *guard {
+-            Some(compiler) => compiler.compile(out, lib, modules, stdio),
+-            None => {
+-                let mut compiler = BeamCompilerInstance::new(self)?;
+-                let result = compiler.compile(out, lib, modules, stdio);
+-                *guard = Some(compiler);
+-                result
++        // In the playground each compile is an escript of its own
++        // (beam_compiler.rs).
++        #[cfg(target_os = "wasi")]
++        return crate::beam_compiler::compile_once(self, out, lib, modules, stdio);
++
++        #[cfg(not(target_os = "wasi"))]
++        {
++            let mut guard = self
++                .beam_compiler
++                .lock()
++                .expect("could not lock beam_compiler");
++
++            match &mut *guard {
++                Some(compiler) => compiler.compile(out, lib, modules, stdio),
++                None => {
++                    let mut compiler = BeamCompilerInstance::new(self)?;
++                    let result = compiler.compile(out, lib, modules, stdio);
++                    *guard = Some(compiler);
++                    result
++                }
+             }
+         }
+     }
+@@ -707,7 +730,11 @@ pub fn symlink_dir(src: impl AsRef<Utf8Path>, dest: impl AsRef<Utf8Path>) -> Res
+ 
+     #[cfg(target_family = "windows")]
+     let result = std::os::windows::fs::symlink_dir(&src, dest);
+-    #[cfg(not(target_family = "windows"))]
++    // std's only stable symlink for WASI.
++    #[cfg(target_os = "wasi")]
++    #[allow(deprecated)]
++    let result = std::fs::soft_link(&src, dest);
++    #[cfg(all(not(target_family = "windows"), not(target_os = "wasi")))]
+     let result = std::os::unix::fs::symlink(&src, dest);
+ 
+     result.map_err(|error| Error::FileIo {
+@@ -807,11 +834,11 @@ fn is_inside_git_work_tree(path: &Utf8Path) -> Result<bool, Error> {
+     // Ignore all output, rely on the exit code instead.
+     // git will display a fatal error on stderr if rev-parse isn't run inside of a git work tree,
+     // so send stderr to /dev/null
+-    let result = std::process::Command::new("git")
++    let result = crate::processes::Command::new("git")
+         .args(args)
+-        .stdin(std::process::Stdio::null())
+-        .stdout(std::process::Stdio::null())
+-        .stderr(std::process::Stdio::null())
++        .stdin(crate::processes::Stdio::null())
++        .stdout(crate::processes::Stdio::null())
++        .stderr(crate::processes::Stdio::null())
+         .current_dir(path)
+         .status();
+ 
+diff --git a/compiler-cli/src/hex.rs b/compiler-cli/src/hex.rs
+index 6ebc0cb..988e5fc 100644
+--- a/compiler-cli/src/hex.rs
++++ b/compiler-cli/src/hex.rs
+@@ -36,7 +36,7 @@ pub fn retire(
+     reason: RetirementReason,
+     message: Option<String>,
+ ) -> Result<()> {
+-    let runtime = tokio::runtime::Runtime::new().expect("Unable to start Tokio async runtime");
++    let runtime = crate::new_runtime().expect("Unable to start Tokio async runtime");
+     let config = hexpm::Config::new();
+     let http = HttpClient::new();
+     let credentials =
+@@ -56,7 +56,7 @@ pub fn retire(
+ }
+ 
+ pub fn unretire(package: String, version: String) -> Result<()> {
+-    let runtime = tokio::runtime::Runtime::new().expect("Unable to start Tokio async runtime");
++    let runtime = crate::new_runtime().expect("Unable to start Tokio async runtime");
+     let http = HttpClient::new();
+     let config = hexpm::Config::new();
+     let credentials =
+@@ -99,7 +99,7 @@ pub fn revert(
+         return Ok(());
+     }
+ 
+-    let runtime = tokio::runtime::Runtime::new().expect("Unable to start Tokio async runtime");
++    let runtime = crate::new_runtime().expect("Unable to start Tokio async runtime");
+     let hex_config = hexpm::Config::new();
+     let http = HttpClient::new();
+     let credentials = HexAuthentication::new(&runtime, &http, hex_config.clone())
+@@ -122,7 +122,7 @@ pub fn revert(
+ }
+ 
+ pub(crate) fn authenticate() -> Result<()> {
+-    let runtime = tokio::runtime::Runtime::new().expect("Unable to start Tokio async runtime");
++    let runtime = crate::new_runtime().expect("Unable to start Tokio async runtime");
+     let http = HttpClient::new();
+     let config = hexpm::Config::new();
+     let credentials = HexAuthentication::new(&runtime, &http, config.clone())
+diff --git a/compiler-cli/src/hex/auth.rs b/compiler-cli/src/hex/auth.rs
+index 1ea10d7..fed1179 100644
+--- a/compiler-cli/src/hex/auth.rs
++++ b/compiler-cli/src/hex/auth.rs
+@@ -102,8 +102,14 @@ impl<'runtime> HexAuthentication<'runtime> {
+         // Create a recognisable name for the client, so folks can more easily understand which
+         // session is which in the Hex console.
+         // It is expected that we can always get the hostname.
+-        let hostname = hostname::get().expect("hostname");
+-        let client_name = format!("Gleam ({})", hostname.to_string_lossy());
++        #[cfg(not(target_os = "wasi"))]
++        let hostname = hostname::get()
++            .expect("hostname")
++            .to_string_lossy()
++            .into_owned();
++        #[cfg(target_os = "wasi")]
++        let hostname = "playground".to_string();
++        let client_name = format!("Gleam ({hostname})");
+ 
+         let request = hexpm::oauth_device_authorisation_request(
+             HEX_OAUTH_CLIENT_ID,
+@@ -338,6 +344,9 @@ Press Enter to open {uri}",
+     let _ = std::io::stdin()
+         .read_line(&mut String::new())
+         .expect("stdin read_line");
++    #[cfg(target_os = "wasi")]
++    println!("\nPlease navigate to {uri}");
++    #[cfg(not(target_os = "wasi"))]
+     if opener::open_browser(uri).is_err() {
+         println!("\nFailed to open the browser, please navigate to {uri}");
+     }
+diff --git a/compiler-cli/src/lib.rs b/compiler-cli/src/lib.rs
+index 12764b4..95cd3e0 100644
+--- a/compiler-cli/src/lib.rs
++++ b/compiler-cli/src/lib.rs
+@@ -73,6 +73,10 @@ mod fix;
+ mod format;
+ pub mod fs;
+ mod hex;
++#[cfg(not(target_os = "wasi"))]
++mod http;
++#[cfg(target_os = "wasi")]
++#[path = "wasi_http.rs"]
+ mod http;
+ mod lsp;
+ mod new;
+@@ -83,6 +87,20 @@ mod remove;
+ pub mod run;
+ mod shell;
+ mod text_layout;
++/// An async runtime for HTTP: Tokio's, on one thread in WebAssembly (WASI).
++pub(crate) fn new_runtime() -> std::io::Result<tokio::runtime::Runtime> {
++    #[cfg(target_os = "wasi")]
++    return tokio::runtime::Builder::new_current_thread().build();
++    #[cfg(not(target_os = "wasi"))]
++    return tokio::runtime::Runtime::new();
++}
++
++// Processes: std's, or in the playground's WebAssembly (WASI) its host's.
++#[cfg(target_os = "wasi")]
++#[path = "wasi_process.rs"]
++mod processes;
++#[cfg(not(target_os = "wasi"))]
++use std::process as processes;
+ 
+ use config::root_config;
+ use fs::{get_current_directory, get_project_root};
+@@ -1017,6 +1035,17 @@ pub enum Docs {
+ }
+ 
+ pub fn main() {
++    // WASI has no working directory of its own: the playground gives it as
++    // PWD, as coreutils' and ripgrep's take it.
++    #[cfg(target_os = "wasi")]
++    if let Ok(directory) = std::env::var("PWD") {
++        let _ = std::env::set_current_dir(directory);
++    }
++    // std's temp_dir() panics in WASI: TMPDIR, else /tmp, for tempfile.
++    #[cfg(target_os = "wasi")]
++    let _ = tempfile::env::override_temp_dir(std::path::Path::new(
++        &std::env::var("TMPDIR").unwrap_or_else(|_| "/tmp".into()),
++    ));
+     initialise_logger();
+     panic::add_handler();
+     let stderr = cli::stderr_buffer_writer();
+diff --git a/compiler-cli/src/owner.rs b/compiler-cli/src/owner.rs
+index efc8180..141ecd1 100644
+--- a/compiler-cli/src/owner.rs
++++ b/compiler-cli/src/owner.rs
+@@ -9,7 +9,7 @@ pub fn add(
+     new_owner_username_or_email: String,
+     level: hexpm::OwnerLevel,
+ ) -> Result<()> {
+-    let runtime = tokio::runtime::Runtime::new().expect("Unable to start Tokio async runtime");
++    let runtime = crate::new_runtime().expect("Unable to start Tokio async runtime");
+     let http = HttpClient::new();
+     let hex_config = hexpm::Config::new();
+     let credentials = crate::hex::HexAuthentication::new(&runtime, &http, hex_config.clone())
+@@ -42,7 +42,7 @@ Do you wish to transfer ownership of `{package}` to {new_owner_username_or_email
+         return Ok(());
+     }
+ 
+-    let runtime = tokio::runtime::Runtime::new().expect("Unable to start Tokio async runtime");
++    let runtime = crate::new_runtime().expect("Unable to start Tokio async runtime");
+     let http = HttpClient::new();
+     let hex_config = hexpm::Config::new();
+     let credentials = crate::hex::HexAuthentication::new(&runtime, &http, hex_config.clone())
+diff --git a/compiler-cli/src/publish.rs b/compiler-cli/src/publish.rs
+index 6a02164..d2329aa 100644
+--- a/compiler-cli/src/publish.rs
++++ b/compiler-cli/src/publish.rs
+@@ -84,7 +84,7 @@ pub fn command(paths: &ProjectPaths, replace: bool, i_am_sure: bool) -> Result<(
+         return Ok(());
+     }
+ 
+-    let runtime = tokio::runtime::Runtime::new().expect("Unable to start Tokio async runtime");
++    let runtime = crate::new_runtime().expect("Unable to start Tokio async runtime");
+     let http = HttpClient::new();
+     let hex_config = hexpm::Config::new();
+     let credentials = crate::hex::HexAuthentication::new(&runtime, &http, hex_config.clone())
+@@ -330,8 +330,14 @@ fn check_repo_url(config: &PackageConfig, i_am_sure: bool) -> Result<bool, Error
+     };
+     let url = repo.url();
+ 
+-    let runtime = tokio::runtime::Runtime::new().expect("Unable to start Tokio async runtime");
+-    let response = runtime.block_on(reqwest::get(&url)).map_err(Error::http)?;
++    let runtime = crate::new_runtime().expect("Unable to start Tokio async runtime");
++    let request = http::Request::get(url.as_str())
++        .body(Vec::new())
++        .map_err(Error::http)?;
++    let response = runtime.block_on(gleam_core::io::HttpClient::send(
++        &HttpClient::new(),
++        request,
++    ))?;
+ 
+     if response.status().is_success() {
+         return Ok(true);
+diff --git a/compiler-cli/src/run.rs b/compiler-cli/src/run.rs
+index d118720..10aa832 100644
+--- a/compiler-cli/src/run.rs
++++ b/compiler-cli/src/run.rs
+@@ -39,6 +39,7 @@ pub fn command(
+     no_print_progress: bool,
+ ) -> Result<(), Error> {
+     // Don't exit on ctrl+c as it is used by child Erlang shell
++    #[cfg(not(target_os = "wasi"))]
+     ctrlc::set_handler(move || {}).expect("Error setting Ctrl-C handler");
+     let command = setup(
+         paths,
+diff --git a/compiler-cli/src/shell.rs b/compiler-cli/src/shell.rs
+index 354e8ac..a1f8fe6 100644
+--- a/compiler-cli/src/shell.rs
++++ b/compiler-cli/src/shell.rs
+@@ -7,7 +7,7 @@ use gleam_core::{
+     error::{Error, ShellCommandFailureReason},
+     paths::ProjectPaths,
+ };
+-use std::process::Command;
++use crate::processes::Command;
+ 
+ pub fn command(paths: &ProjectPaths) -> Result<(), Error> {
+     // Build project
+@@ -27,6 +27,7 @@ pub fn command(paths: &ProjectPaths) -> Result<(), Error> {
+     )?;
+ 
+     // Don't exit on ctrl+c as it is used by child Erlang shell
++    #[cfg(not(target_os = "wasi"))]
+     ctrlc::set_handler(move || {}).expect("Error setting Ctrl-C handler");
+ 
+     // Prepare the Erlang shell command
+diff --git a/compiler-cli/src/wasi_http.rs b/compiler-cli/src/wasi_http.rs
+new file mode 100644
+index 0000000..9f054bd
+--- /dev/null
++++ b/compiler-cli/src/wasi_http.rs
+@@ -0,0 +1,104 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: 2026 The Gleam contributors
++
++//! HTTP in the Elixir playground's WebAssembly (WASI), which has no
++//! sockets: each request is the page's `fetch()`, through its
++//! `playground-fetch` program.
++//!
++//! `playground-fetch METHOD URL` reads the request's headers (`name:
++//! value` lines), an empty line and its body, and writes the response's
++//! status line, headers, an empty line and body.
++
++use std::io::{Read, Write};
++
++use async_trait::async_trait;
++use gleam_core::{Error, Result};
++use http::{Request, Response};
++
++use crate::processes::{Command, Stdio};
++
++#[derive(Debug)]
++pub struct HttpClient;
++
++impl HttpClient {
++    pub fn new() -> Self {
++        Self
++    }
++
++    pub fn boxed() -> Box<Self> {
++        Box::new(Self::new())
++    }
++}
++
++fn failed(message: impl Into<String>) -> Error {
++    Error::Http(message.into())
++}
++
++#[async_trait]
++impl gleam_core::io::HttpClient for HttpClient {
++    async fn send(&self, request: Request<Vec<u8>>) -> Result<Response<Vec<u8>>> {
++        tracing::debug!(
++            method = request.method().as_str(),
++            url = request.uri().to_string(),
++            "http-send",
++        );
++        let mut child = Command::new("playground-fetch")
++            .arg(request.method().as_str())
++            .arg(request.uri().to_string())
++            .stdin(Stdio::piped())
++            .stdout(Stdio::piped())
++            .spawn()
++            .map_err(|error| failed(format!("playground-fetch: {error}")))?;
++
++        let mut head = Vec::new();
++        for (name, value) in request.headers() {
++            head.extend_from_slice(name.as_str().as_bytes());
++            head.extend_from_slice(b": ");
++            head.extend_from_slice(value.as_bytes());
++            head.push(b'\n');
++        }
++        head.push(b'\n');
++        {
++            let mut stdin = child.stdin.take().expect("stdin piped");
++            stdin
++                .write_all(&head)
++                .and_then(|_| stdin.write_all(request.body()))
++                .map_err(|error| failed(error.to_string()))?;
++        }
++        let mut output = Vec::new();
++        let _ = child
++            .stdout
++            .take()
++            .expect("stdout piped")
++            .read_to_end(&mut output)
++            .map_err(|error| failed(error.to_string()))?;
++        let status = child.wait().map_err(|error| failed(error.to_string()))?;
++        if !status.success() {
++            return Err(failed(format!(
++                "{} {}: playground-fetch failed",
++                request.method(),
++                request.uri()
++            )));
++        }
++
++        // STATUS\n, name: value\n…, \n, body
++        let end = output
++            .windows(2)
++            .position(|pair| pair == b"\n\n")
++            .ok_or_else(|| failed("playground-fetch: no response head"))?;
++        let text = String::from_utf8_lossy(&output[..end]).into_owned();
++        let body = output[end + 2..].to_vec();
++        let mut lines = text.lines();
++        let code: u16 = lines
++            .next()
++            .and_then(|line| line.trim().parse().ok())
++            .ok_or_else(|| failed("playground-fetch: no status"))?;
++        let mut builder = Response::builder().status(code);
++        for line in lines {
++            if let Some((name, value)) = line.split_once(':') {
++                builder = builder.header(name.trim(), value.trim());
++            }
++        }
++        builder.body(body).map_err(|error| failed(error.to_string()))
++    }
++}
+diff --git a/compiler-cli/src/wasi_process.rs b/compiler-cli/src/wasi_process.rs
+new file mode 100644
+index 0000000..016838b
+--- /dev/null
++++ b/compiler-cli/src/wasi_process.rs
+@@ -0,0 +1,347 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: 2026 The Gleam contributors
++
++//! Processes in the Elixir playground, where `std::process` has none
++//! (wasm32-wasip1): the host's `processes` imports (pipe, spawn, wait),
++//! as the playground's C tools get them through wasi-compat.
++
++#![allow(unsafe_code)]
++
++use std::fs::File;
++use std::io;
++use std::os::fd::{FromRawFd, RawFd};
++
++#[link(wasm_import_module = "processes")]
++unsafe extern "C" {
++    #[link_name = "pipe"]
++    fn host_pipe(fds: *mut i32) -> i32;
++    #[link_name = "spawn"]
++    fn host_spawn(request: *const u8, length: usize, fd0: i32, fd1: i32, fd2: i32, pid: *mut i32)
++    -> i32;
++    #[link_name = "wait"]
++    fn host_wait(pid: i32, status: *mut i32, mode: i32) -> i32;
++}
++
++// WASI's errnos, as the imports answer them.
++#[allow(dead_code)]
++const EAGAIN: i32 = 6;
++const ENOENT: i32 = 44;
++
++fn error(errno: i32) -> io::Error {
++    if errno == ENOENT {
++        io::Error::from(io::ErrorKind::NotFound)
++    } else {
++        io::Error::from_raw_os_error(errno)
++    }
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++enum Kind {
++    Inherit,
++    Piped,
++    Null,
++}
++
++/// A child's standard stream, as std's.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct Stdio(Kind);
++
++impl Stdio {
++    pub fn inherit() -> Self {
++        Self(Kind::Inherit)
++    }
++    pub fn piped() -> Self {
++        Self(Kind::Piped)
++    }
++    pub fn null() -> Self {
++        Self(Kind::Null)
++    }
++}
++
++pub type ChildStdin = File;
++pub type ChildStdout = File;
++
++/// How a child ended, as std's: its code, or 128 + the signal.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct ExitStatus(i32);
++
++impl ExitStatus {
++    pub fn code(&self) -> Option<i32> {
++        Some(self.0)
++    }
++    pub fn success(&self) -> bool {
++        self.0 == 0
++    }
++}
++
++impl std::fmt::Display for ExitStatus {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        write!(f, "exit status: {}", self.0)
++    }
++}
++
++#[derive(Debug)]
++pub struct Child {
++    pid: i32,
++    status: Option<ExitStatus>,
++    pub stdin: Option<File>,
++    pub stdout: Option<File>,
++    pub stderr: Option<File>,
++}
++
++fn pipe() -> io::Result<(File, File)> {
++    let mut fds = [0i32; 2];
++    let errno = unsafe { host_pipe(fds.as_mut_ptr()) };
++    if errno != 0 {
++        return Err(error(errno));
++    }
++    // SAFETY: the host has just opened both descriptors for us.
++    unsafe { Ok((File::from_raw_fd(fds[0]), File::from_raw_fd(fds[1]))) }
++}
++
++#[derive(Debug, Default)]
++pub struct Command {
++    program: String,
++    args: Vec<String>,
++    env: Vec<(String, String)>,
++    cwd: Option<String>,
++    stdio: [Option<Stdio>; 3],
++}
++
++impl Command {
++    pub fn new(program: impl Into<String>) -> Self {
++        Self {
++            program: program.into(),
++            ..Default::default()
++        }
++    }
++
++    pub fn arg(&mut self, arg: impl AsRef<std::ffi::OsStr>) -> &mut Self {
++        self.args.push(arg.as_ref().to_string_lossy().into_owned());
++        self
++    }
++
++    pub fn args<I: IntoIterator<Item = S>, S: AsRef<std::ffi::OsStr>>(
++        &mut self,
++        args: I,
++    ) -> &mut Self {
++        for arg in args {
++            let _ = self.arg(arg);
++        }
++        self
++    }
++
++    pub fn env(
++        &mut self,
++        key: impl AsRef<std::ffi::OsStr>,
++        value: impl AsRef<std::ffi::OsStr>,
++    ) -> &mut Self {
++        self.env.push((
++            key.as_ref().to_string_lossy().into_owned(),
++            value.as_ref().to_string_lossy().into_owned(),
++        ));
++        self
++    }
++
++    pub fn envs<I, K, V>(&mut self, vars: I) -> &mut Self
++    where
++        I: IntoIterator<Item = (K, V)>,
++        K: AsRef<std::ffi::OsStr>,
++        V: AsRef<std::ffi::OsStr>,
++    {
++        for (key, value) in vars {
++            let _ = self.env(key, value);
++        }
++        self
++    }
++
++    pub fn current_dir(&mut self, dir: impl AsRef<std::path::Path>) -> &mut Self {
++        self.cwd = Some(dir.as_ref().to_string_lossy().into_owned());
++        self
++    }
++
++    pub fn stdin(&mut self, stdio: Stdio) -> &mut Self {
++        self.stdio[0] = Some(stdio);
++        self
++    }
++
++    pub fn stdout(&mut self, stdio: Stdio) -> &mut Self {
++        self.stdio[1] = Some(stdio);
++        self
++    }
++
++    pub fn stderr(&mut self, stdio: Stdio) -> &mut Self {
++        self.stdio[2] = Some(stdio);
++        self
++    }
++
++    pub fn spawn(&mut self) -> io::Result<Child> {
++        // The environment is ours with the command's on top, as std's.
++        let mut env: Vec<(String, String)> = std::env::vars()
++            .filter(|(key, _)| !self.env.iter().any(|(k, _)| k == key))
++            .collect();
++        env.extend(self.env.iter().cloned());
++        // The host takes an absolute directory: a relative one is ours'.
++        let here = std::env::current_dir()?;
++        let cwd = match &self.cwd {
++            Some(cwd) => here.join(cwd),
++            None => here,
++        };
++        let cwd = cwd.to_string_lossy().into_owned();
++        let mut request = Vec::new();
++        let mut field = |value: &str| {
++            request.extend_from_slice(value.as_bytes());
++            request.push(0);
++        };
++        field(&self.program);
++        field(&cwd);
++        field(&self.args.len().to_string());
++        for arg in &self.args {
++            field(arg);
++        }
++        field(&env.len().to_string());
++        for (key, value) in &env {
++            field(&format!("{key}={value}"));
++        }
++
++        // Each stream: the child's descriptor, and our end of a pipe.
++        let mut theirs: Vec<File> = Vec::new();
++        let mut ours: [Option<File>; 3] = [None, None, None];
++        let mut fds = [0i32, 1, 2];
++        for (index, stdio) in self.stdio.iter().enumerate() {
++            match stdio.unwrap_or(Stdio::inherit()).0 {
++                Kind::Inherit => {}
++                Kind::Null => {
++                    let file = std::fs::OpenOptions::new()
++                        .read(index == 0)
++                        .write(index != 0)
++                        .open("/dev/null")?;
++                    fds[index] = as_fd(&file);
++                    theirs.push(file);
++                }
++                Kind::Piped => {
++                    let (read, write) = pipe()?;
++                    let (child, own) = if index == 0 { (read, write) } else { (write, read) };
++                    fds[index] = as_fd(&child);
++                    theirs.push(child);
++                    ours[index] = Some(own);
++                }
++            }
++        }
++        let mut pid = 0;
++        let errno = unsafe {
++            host_spawn(
++                request.as_ptr(),
++                request.len(),
++                fds[0],
++                fds[1],
++                fds[2],
++                &mut pid,
++            )
++        };
++        // The child holds its own references now: ours close.
++        drop(theirs);
++        if errno != 0 {
++            return Err(error(errno));
++        }
++        let [stdin, stdout, stderr] = ours;
++        Ok(Child {
++            pid,
++            status: None,
++            stdin,
++            stdout,
++            stderr,
++        })
++    }
++
++    /// Runs it to its end, its output kept, as std's.
++    pub fn output(&mut self) -> io::Result<Output> {
++        for (index, stdio) in self.stdio.iter_mut().enumerate() {
++            if stdio.is_none() {
++                *stdio = Some(if index == 0 { Stdio::null() } else { Stdio::piped() });
++            }
++        }
++        self.spawn()?.wait_with_output()
++    }
++
++    /// Runs it to its end with our streams.
++    pub fn status(&mut self) -> io::Result<ExitStatus> {
++        self.spawn()?.wait()
++    }
++}
++
++fn as_fd(file: &File) -> RawFd {
++    use std::os::fd::AsRawFd;
++    file.as_raw_fd()
++}
++
++/// A waitpid status as std's: the code, or 128 + the signal.
++fn code(status: i32) -> ExitStatus {
++    ExitStatus(if status & 0x7f != 0 {
++        128 + (status & 0x7f)
++    } else {
++        (status >> 8) & 0xff
++    })
++}
++
++impl Child {
++    pub fn wait(&mut self) -> io::Result<ExitStatus> {
++        drop(self.stdin.take());
++        if let Some(status) = self.status {
++            return Ok(status);
++        }
++        let mut status = 0;
++        let errno = unsafe { host_wait(self.pid, &mut status, 0) };
++        if errno != 0 {
++            return Err(error(errno));
++        }
++        let status = code(status);
++        self.status = Some(status);
++        Ok(status)
++    }
++
++    /// Its exit code if it has ended.
++    #[allow(dead_code)]
++    pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
++        if let Some(status) = self.status {
++            return Ok(Some(status));
++        }
++        let mut status = 0;
++        match unsafe { host_wait(self.pid, &mut status, 1) } {
++            0 => {
++                let status = code(status);
++                self.status = Some(status);
++                Ok(Some(status))
++            }
++            EAGAIN => Ok(None),
++            errno => Err(error(errno)),
++        }
++    }
++
++    /// Its whole output and exit code (stdout and stderr piped).
++    pub fn wait_with_output(mut self) -> io::Result<Output> {
++        use std::io::Read;
++        drop(self.stdin.take());
++        let mut stdout = Vec::new();
++        let mut stderr = Vec::new();
++        if let Some(mut out) = self.stdout.take() {
++            let _ = out.read_to_end(&mut stdout)?;
++        }
++        if let Some(mut err) = self.stderr.take() {
++            let _ = err.read_to_end(&mut stderr)?;
++        }
++        let status = self.wait()?;
++        Ok(Output {
++            status,
++            stdout,
++            stderr,
++        })
++    }
++}
++
++#[derive(Debug)]
++pub struct Output {
++    pub status: ExitStatus,
++    pub stdout: Vec<u8>,
++    pub stderr: Vec<u8>,
++}
+diff --git a/compiler-cli/templates/gleam@@compile.erl b/compiler-cli/templates/gleam@@compile.erl
+index 503d324..310672e 100644
+--- a/compiler-cli/templates/gleam@@compile.erl
++++ b/compiler-cli/templates/gleam@@compile.erl
+@@ -4,27 +4,35 @@
+ 
+ -mode(compile).
+ 
+-main(_) ->
++main(Args) ->
+     ok = io:setopts([binary, {encoding, utf8}]),
+     ok = configure_logging(),
+-    compile_package_loop().
++    case Args of
++        % One request as an argument (the playground's, whose nodes read
++        % no piped input).
++        [Request] -> compile_request(Request);
++        _ -> compile_package_loop()
++    end.
+ 
+ compile_package_loop() ->
+     case io:get_line("") of
+         eof -> ok;
+         Line ->
+-            Chars = unicode:characters_to_list(Line),
+-            {ok, Tokens, _} = erl_scan:string(Chars),
+-            {ok, {Lib, Out, Modules}} = erl_parse:parse_term(Tokens),
+-            case compile_package(Lib, Out, Modules) of
+-                true ->
+-                    io:put_chars("gleam-compile-result-ok\n");
+-                false ->
+-                    io:put_chars("gleam-compile-result-error\n")
+-            end,
++            compile_request(Line),
+             compile_package_loop()
+     end.
+ 
++compile_request(Line) ->
++    Chars = unicode:characters_to_list(Line),
++    {ok, Tokens, _} = erl_scan:string(Chars),
++    {ok, {Lib, Out, Modules}} = erl_parse:parse_term(Tokens),
++    case compile_package(Lib, Out, Modules) of
++        true ->
++            io:put_chars("gleam-compile-result-ok\n");
++        false ->
++            io:put_chars("gleam-compile-result-error\n")
++    end.
++
+ compile_package(Lib, Out, Modules) ->
+     IsElixirModule = fun(Module) ->
+         filename:extension(Module) =:= ".ex"
+diff --git a/compiler-core/src/paths.rs b/compiler-core/src/paths.rs
+index 7c8ac6f..9413734 100644
+--- a/compiler-core/src/paths.rs
++++ b/compiler-core/src/paths.rs
+@@ -177,8 +177,17 @@ fn global_packages_cache() -> Utf8PathBuf {
+ }
+ 
+ pub fn default_global_gleam_cache() -> Utf8PathBuf {
++    // WASI has no user directories for dirs_next: XDG's, or $HOME/.cache.
++    #[cfg(target_os = "wasi")]
++    let cache_dir = || {
++        std::env::var_os("XDG_CACHE_HOME")
++            .map(std::path::PathBuf::from)
++            .or_else(|| std::env::var_os("HOME").map(|home| std::path::Path::new(&home).join(".cache")))
++    };
++    #[cfg(not(target_os = "wasi"))]
++    let cache_dir = dirs_next::cache_dir;
+     Utf8PathBuf::from_path_buf(
+-        dirs_next::cache_dir()
++        cache_dir()
+             .expect("Failed to determine user cache directory")
+             .join("gleam"),
+     )

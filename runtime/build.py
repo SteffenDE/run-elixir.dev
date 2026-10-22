@@ -68,7 +68,7 @@ NODE = os.path.join(ROOT, "target", "node")
 # Applications by name prefix: Elixir, IEx and Mix, and what they use.
 APPS = ("erts-", "kernel-", "stdlib-", "compiler-", "elixir", "iex", "logger", "mix", "eex",
         "ex_unit", "crypto-", "asn1-", "public_key-", "ssl-", "inets-", "runtime_tools-",
-        "syntax_tools-", "parsetools-", "sasl-", "tools-", "xmerl-", "os_mon-", "mnesia-")
+        "syntax_tools-", "parsetools-", "sasl-", "tools-", "xmerl-", "os_mon-", "mnesia-", "eunit-")
 PHX_NEW = "1.8.15"
 DOCKER = os.environ.get("DOCKER", "sudo -n docker").split()
 NODE_IMAGE = "node:24"
@@ -168,12 +168,23 @@ def otp_install():
             here = os.path.join(elixir, "lib", app, part)
             if os.path.isdir(here):
                 shutil.copytree(here, os.path.join(INSTALL, "lib", app, part))
-    os.makedirs(os.path.join(INSTALL, "bin"))
     tree = os.path.join(ROOT, "out", "beam-wasm", "releaseO2", "otp")
-    for boot in ("start", "start_clean", "no_dot_erlang"):
-        shutil.copy(os.path.join(tree, "bootstrap", "bin", f"{boot}.boot"), os.path.join(INSTALL, "bin"))
     with open(os.path.join(tree, "OTP_VERSION")) as f:
         version = f.read().strip()
+    # EUnit (gleeunit's, Gleam's tests), which beam/build.sh leaves out: the
+    # host's, which must be the same OTP.
+    host = subprocess.run(["erl", "-noshell", "-eval",
+                           'io:put_chars([code:lib_dir(eunit), 10, code:root_dir()]), halt().'],
+                          check=True, capture_output=True, text=True).stdout.split("\n")
+    with open(os.path.join(host[1], "releases", version.split(".")[0], "OTP_VERSION")) as f:
+        if f.read().strip() != version:
+            sys.exit(f"the host's OTP is not {version}: no EUnit for the playground")
+    for part in ("ebin", "include"):
+        shutil.rmtree(os.path.join(INSTALL, "lib", "eunit", part), ignore_errors=True)
+        shutil.copytree(os.path.join(host[0], part), os.path.join(INSTALL, "lib", "eunit", part))
+    os.makedirs(os.path.join(INSTALL, "bin"))
+    for boot in ("start", "start_clean", "no_dot_erlang"):
+        shutil.copy(os.path.join(tree, "bootstrap", "bin", f"{boot}.boot"), os.path.join(INSTALL, "bin"))
     os.makedirs(os.path.join(INSTALL, "releases", version.split(".")[0]))
     with open(os.path.join(INSTALL, "releases", version.split(".")[0], "OTP_VERSION"), "w") as f:
         f.write(version + "\n")
@@ -424,13 +435,13 @@ def record(out, boot, snapshot):
 
 # The terminal's shell, brush, uutils coreutils (ls, cp, rm, … for the
 # shell and the nodes), ripgrep (rg), git (docs/git.md), GNU's text tools
-# (docs/tools.md: sed, grep, diff, cmp, diff3, sdiff, gawk, find), the Tailscale node (docs/tailscale.md) and a
+# (docs/tools.md: sed, grep, diff, cmp, diff3, sdiff, gawk, find), Gleam (docs/gleam.md), the Tailscale node (docs/tailscale.md) and a
 # Node.js process's TLS client (docs/nodejs.md), built to WebAssembly by
 # their own scripts.
 WASM = {"brush": "brush/build.py", "tailscale": "tailscale/build.py", "tls": "tls/build.py",
         "coreutils": "tools/coreutils/build.py", "rg": "tools/ripgrep/build.py", "git": "tools/git/build.py",
         "sed": "tools/sed/build.py", "grep": "tools/grep/build.py", "gawk": "tools/gawk/build.py",
-        "findutils/find": "tools/findutils/build.py",
+        "findutils/find": "tools/findutils/build.py", "gleam": "tools/gleam/build.py",
         **{f"diffutils/{name}": "tools/diffutils/build.py" for name in ("diff", "cmp", "diff3", "sdiff")}}
 
 
@@ -504,7 +515,8 @@ ROOT_NAMES = {"index.html", "preview.html", "relay.html", "exec.html", "claude.h
 # does not change.
 RUNTIME_NAMES = {"beam.mjs", "beam.emu.mjs", "beam.wasm", "fs", "nif", "coreutils.wasm", "brush.wasm",
                  "tailscale.wasm", "tls.wasm", "roots.pem", "rg.wasm", "git.wasm", "sed.wasm",
-                 "grep.wasm", "diff.wasm", "cmp.wasm", "diff3.wasm", "sdiff.wasm", "gawk.wasm", "find.wasm"}
+                 "grep.wasm", "diff.wasm", "cmp.wasm", "diff3.wasm", "sdiff.wasm", "gawk.wasm", "find.wasm",
+                 "gleam.wasm"}
 
 
 def unversion(out):
