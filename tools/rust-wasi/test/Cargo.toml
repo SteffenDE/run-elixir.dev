@@ -1,0 +1,11 @@
+[package]
+name = "std-check"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Its own workspace: built on its own by tools/rust-wasi/test.py.
+[workspace]
+
+[profile.release]
+opt-level = "s"

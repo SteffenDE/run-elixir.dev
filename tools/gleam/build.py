@@ -3,11 +3,11 @@
 
     python3 -I tools/gleam/build.py   # → target/gleam/gleam.wasm
 
-Gleam's release with patches/ applied (processes through the playground's
-`processes` imports, HTTP through its `playground-fetch`, no file locks,
-Ctrl+C or browser opening, its working directory from PWD), built in
-Docker with Rust's image, and wasi-sdk's clang for ring's C (the hexpm
-crate's signature checks). The site serves it beside the BEAM
+Gleam's release with patches/ applied (HTTP through the playground's
+`playground-fetch`, tarballs unpacked without permissions, Tokio on one
+thread, no Ctrl+C, password echo or browser opening), built with the
+playground's Rust toolchain (tools/rust-wasi: std::process and the rest),
+and wasi-sdk's clang for ring's C (the hexpm crate's signature checks). The site serves it beside the BEAM
 (r/RID/gleam.wasm), and the shell fetches it once it first runs gleam.
 """
 
@@ -16,15 +16,17 @@ import os
 import shutil
 import subprocess
 import tarfile
+import sys
 import urllib.request
 
 # The repository (this file is tools/NAME/build.py).
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 HERE = os.path.dirname(os.path.abspath(__file__))
+# The playground's Rust toolchain (tools/rust-wasi/build.py).
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "rust-wasi"))
+import build as rust_wasi  # noqa: E402
 OUT = os.path.join(ROOT, "target", "gleam")
 DOCKER = os.environ.get("DOCKER", "sudo -n docker").split()
-# rust:1.99-slim, as tools/ripgrep/build.py's.
-IMAGE = "rust@sha256:4df2ae8cfdfebdfc13a65da7f253b73d68983dc0339f2719bc17a279c913b13d"
 # wasi-sdk 33 (clang 23), as nif/build.py's: only its clang and sysroot,
 # copied out once.
 WASI_SDK = "ghcr.io/webassembly/wasi-sdk@sha256:52595085a0ffbaf574d8d678a9aa81305f0b3af81c639291f15bc7713e42848e"
@@ -45,7 +47,7 @@ def fetch(path):
 
 def stamp():
     """What the build is made from: the images, the version, the patches."""
-    hashed = hashlib.sha256(f"{IMAGE}\0{WASI_SDK}\0{SHA256}\0".encode())
+    hashed = hashlib.sha256(f"{rust_wasi.stamp()}\0{WASI_SDK}\0{SHA256}\0".encode())
     for name in sorted(os.listdir(os.path.join(HERE, "patches"))):
         with open(os.path.join(HERE, "patches", name), "rb") as f:
             hashed.update(name.encode() + b"\0" + f.read())
@@ -94,21 +96,13 @@ def main():
     build = os.path.join(OUT, "cargo-target")
     os.makedirs(cargo, exist_ok=True)
     os.makedirs(build, exist_ok=True)
-    # As root, for rustup's target in the image; the files back to us.
-    script = (
-        "rustup target add wasm32-wasip1 >/dev/null\n"
-        "cargo build -q --locked --release -p gleam --target wasm32-wasip1\n"
-        f"chown -R {os.getuid()}:{os.getgid()} /src /cargo /build\n"
-    )
-    subprocess.run(DOCKER + [
-        "run", "--rm", "-e", "CARGO_HOME=/cargo", "-e", "CARGO_TARGET_DIR=/build",
-        "-e", "CC_wasm32_wasip1=/opt/wasi-sdk/bin/clang",
-        "-e", "AR_wasm32_wasip1=/opt/wasi-sdk/bin/llvm-ar",
-        "-e", "CFLAGS_wasm32_wasip1=--sysroot=/opt/wasi-sdk/share/wasi-sysroot",
-        "-v", f"{work}:/src", "-v", f"{cargo}:/cargo", "-v", f"{build}:/build",
-        "-v", f"{sdk}:/opt/wasi-sdk:ro", "-w", "/src",
-        IMAGE, "sh", "-ec", script,
-    ], check=True)
+    # The playground's toolchain (its std's processes, temp_dir, PWD).
+    rust_wasi.cargo(work, ["build", "-q", "--locked", "--release", "-p", "gleam", *rust_wasi.BUILD_STD],
+                    cargo, build, mounts=[(sdk, "/opt/wasi-sdk:ro")], env={
+                        "CC_wasm32_wasip1": "/opt/wasi-sdk/bin/clang",
+                        "AR_wasm32_wasip1": "/opt/wasi-sdk/bin/llvm-ar",
+                        "CFLAGS_wasm32_wasip1": "--sysroot=/opt/wasi-sdk/share/wasi-sysroot",
+                    })
     shutil.copy(os.path.join(build, "wasm32-wasip1", "release", "gleam.wasm"), wasm)
     with open(built, "w") as f:
         f.write(wanted)
