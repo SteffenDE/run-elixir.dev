@@ -6,33 +6,27 @@ last_updated: 2026-10-23
 
 # Tailscale: the node's network through the user's tailnet
 
-A node reaches the internet only through the page: HTTPS by `fetch()`
-(`https.ts`), which reads only sites that send CORS headers (502
-otherwise, [status.md](status.md)); no other host by TCP or UDP, and no
-names. With Tailscale compiled to WebAssembly, the browser joins the
-user's tailnet as one device, and the node's HTTPS, TCP, UDP and DNS go
-through it and out of one of the user's exit nodes: any host, its
-traffic leaving from a machine of the user's, not the site's servers
-(which never become an open proxy). The tailnet's devices may reach the
-servers a project shares there.
+Tailscale connects the browser to the user's tailnet as one shared
+device. Authorized projects can use it for HTTPS, TCP, UDP, and DNS.
+An exit node provides internet access; tailnet services remain subject
+to the device's access policy. Projects can also expose server ports to
+other tailnet devices.
 
-Code: `tailscale/` (the Tailscale node: `main.go`, `build.py`),
-`app/src/tailscale` (the apex's shared worker; the IDE's page's client,
-which gates what the project asks; the exec frame's routes for the
-node's connections, datagrams and DNS, `tailnet.ts`; shared ports; the
-UI), `app/src/runtime/https.ts`
-(the HTTPS gateway), `app/src/runtime/dns.ts` (the node's DNS), the node's
-sockets (`beam/socket`, `app/src/runtime/wasi/net.ts`) and patch 0020
-(`ssl:connect`'s gateway). Tests: `app/test/e2e/tailscale.spec.ts`,
-`sockets.spec.ts`.
+Without Tailscale, HTTPS uses browser fetch where CORS permits it, or the
+restricted [TCP relay](relay.md) for allowed hosts. General outbound TCP,
+UDP, and DNS require Tailscale.
+
+Implementation: `tailscale/` builds the client, `app/src/tailscale/`
+hosts the device and permissions, and `app/src/runtime/https.ts` and
+`dns.ts` route project requests. Browser coverage is in
+`tailscale.spec.ts` and `sockets.spec.ts`.
 
 ## What it does (built, a prototype)
 
 - **One device per browser, `elixir-playground`, tagged
   `tag:elixir-playground`.** The user signs in once, on the apex's
-  `/tailscale` page; every project in the browser uses that one device. A
-  tagged device's key does not expire, so it stays signed in.
-- **The tag keeps it to exit nodes.** The setup asks the user to add the
+  `/tailscale` page; every project in the browser uses that one device. Key expiry is disabled by default for tagged devices.
+- **The recommended policy limits access to exit nodes.** The setup asks the user to add the
   tag to the tailnet's policy, allowed `autogroup:internet` only (below):
   the device can use exit nodes, and reach none of the tailnet's devices.
 - **Each project asks first.** The first time a project's code reaches
@@ -62,7 +56,7 @@ sockets (`beam/socket`, `app/src/runtime/wasi/net.ts`) and patch 0020
     address is the device's tailnet address.
   - Without Tailscale, another host is `enetunreach` and a name `nxdomain`,
     at once.
-  - On the `worktree-node` branch, a Node.js process's `net`, `dns`,
+  - A Node.js process's `net`, `dns`,
     `dgram` and HTTPS go the same ways, its TLS its own (rustls in
     WebAssembly, [nodejs.md](nodejs.md#tls-tls-tlsts)).
 - **Its servers in the tailnet:** the Tailscale menu shares a port a
@@ -248,8 +242,8 @@ TCP connection to the host through the tailnet, over which `ssl:connect`
 upgrades the socket with the options it was given, the host's name as SNI
 and for the certificate's check unless they name one), or `error REASON`
 (`etimedout`, …). `httpsByFetch({ tunnel, onblocked })`: `tunnel(host,
-port)` (`tailnet.ts`) gives the connection, or null for `fetch()`, as
-the IDE's page decides. `onblocked(url)` (the IDE's page's
+port)` in `exec/host.ts` chooses the tailnet or restricted relay, or
+returns null for fetch. The IDE supplies the project's permission decision. `onblocked(url)` (the IDE's page's
 `tailscaleBlocked`) hears of each `fetch()` that failed,
 and shows the hint while Tailscale is not set up and the hint was not
 dismissed.

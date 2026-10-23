@@ -4,94 +4,70 @@ status: prototype
 last_updated: 2026-10-23
 ---
 
-# The TCP relay: a few hosts without CORS, without a tailnet
+# The TCP relay
 
-Without Tailscale, a node reaches HTTPS sites only by the page's
-`fetch()` (`https.ts`), which reads only sites that send CORS headers.
-GitHub's pages and downloads, GitLab, Codeberg and Anthropic's API
-send none. For a short list of such hosts, the backend makes the TCP
-connection instead, and the node (or Node.js process) does TLS over it
-itself, as it does through the tailnet. The backend sees the host, the
-port and how many bytes pass, never what they say (unlike the `/git/`
-and `/hex/` proxies, where Caddy ends TLS).
+The relay lets project runtimes make HTTPS connections to an allowlist
+of hosts without relying on CORS or Tailscale. The backend opens a TCP
+connection and forwards encrypted bytes. TLS terminates in the project's
+BEAM or Node.js process and at the destination server. The relay sees
+connection metadata, but does not decrypt application traffic.
 
-Code: `backend/lib/playground/relay.ex`, `relay/` (the list, the
-connection, the ClientHello check) and
-`backend/lib/playground_web/relay_socket.ex` (the socket);
-`app/src/runtime/relay.ts` (the page's side) and `exec/host.ts` (its
-place in the gateway). Tests: `backend/test/playground/relay*`,
-`backend/test/playground_web/relay_socket_test.exs`,
-`app/src/relay/` (the project's choice and its dialog, on the IDE's
-page). Tests: `app/test/unit/relay.test.ts`,
-`app/test/unit/relay-consent.test.ts`, `app/test/e2e/relay.spec.ts` (with the
-backend at `BACKEND`, `http://localhost:4000` by default; skipped
-without).
+The main implementation is in `backend/lib/playground/relay.ex`,
+`backend/lib/playground/relay/` and
+`backend/lib/playground_web/relay_socket.ex`. The browser transport is
+`app/src/runtime/relay.ts`; `app/src/exec/host.ts` selects the route and
+`app/src/relay/client.ts` manages consent on the apex.
 
 ## Which way a connection goes
 
-The HTTPS gateway (`https.ts`) carries a node's `ssl:connect` to a host
-name and a Node.js process's `tls.connect`, `https` and `fetch` to port
-443. `exec/host.ts`'s `tunnel(host, port)` decides. A host off the relay's
-list goes through the tailnet where it takes it, else by `fetch()`, as
-before. For a host on it, on 443, that sends no CORS headers
-(`relayed()`), the exec frame asks the IDE's page (`relayWay`,
-`relay/client.ts`), which runs no project code and keeps each project's
-answer:
+The HTTPS gateway handles BEAM TLS connections and Node.js `tls`,
+`https` and `fetch` requests. For a relay-listed host on port 443:
 
-1. **Tailscale runs with an exit node** (and the project did not refuse
-   the tailnet): the tailnet, whose own question
-   ([tailscale.md](tailscale.md)) still comes first if the project was
-   never asked.
-2. **The project allowed the relay:** the relay.
-3. **It refused it:** `fetch()`, which the host refuses (502), and no
-   question again.
-4. **Not asked yet:** the dialog (`RelayDialog`), the connection waiting
-   for its answer: *Enable relay*; *Allow Tailscale* (running with an
-   exit node, the project having refused it) or *Set up Tailscale* (the
-   Tailscale page, in a new tab; nothing kept, the next connection asks
-   again); *Don't allow*. Closing it says no.
+1. If Tailscale has a running exit node and the project has not denied
+   access, use Tailscale. Its own consent check still applies.
+2. Otherwise, use the relay if the project has allowed it.
+3. If the project denied relay access, use the fetch fallback without
+   asking again. Requests without CORS support fail.
+4. If there is no saved decision, wait for the relay dialog. The user can
+   enable the relay, choose Tailscale, or deny access. Opening Tailscale
+   setup leaves the decision unset so a later connection asks again.
 
-The answer is the apex's (`playground-relay-projects` in its storage, by
-project id; `iex` for the temporary IEx); the project's settings (top
-bar, *Network*) turn the relay on or off later. `/relay` on the apex
-(`RelayPage`, linked from the settings' question mark and the dialog)
-explains it to the user: how it works, its hosts (from the list), its
-limits, Tailscale instead. The setup hint
-(TailscaleDialog) does not show for a relayed host: the dialog asked.
-The exec frame could open `/relay` without asking (its origin may): the
-question is the user's say over their project, not a boundary; the list
-is that. `fetch()` also when the relay cannot be reached (a local build
-without a backend).
+Consent is stored on the apex in `playground-relay-projects`, keyed by
+project ID (`iex` for the temporary IEx). Users can change it in the
+project's Network settings. The `/relay` page explains the hosts and
+limits. Embedded runtimes use `create({ relay: true })` to opt in and
+never show the consent dialog.
 
-**Embedded** ([embed.md](embed.md)), no dialog asks: `create({ relay:
-true })` lets the project use the relay, else it is off.
+Consent controls normal application behavior. It is not a backend access
+control: project code could open the relay directly. The backend enforces
+the destination allowlist, TLS check and resource limits independently.
 
-**The list** is one file, `backend/priv/relay/hosts.json`, which the
-backend reads when it compiles and the page imports, so the page picks
-a way without opening the socket:
+`backend/priv/relay/hosts.json` supplies the list to both backend and
+frontend:
 
-| Hosts | Way |
+| Hosts | Default route without Tailscale |
 | --- | --- |
-| `github.com`, `*.github.com`, `*.githubusercontent.com`, `gitlab.com`, `codeberg.org`, `pushin.eu`, `api.anthropic.com`, `platform.claude.com` | The relay. |
-| `api.github.com`, `raw.githubusercontent.com` (its `fetch` list) | `fetch()`, from the user's own address: they send CORS headers on every path, so they spare the relay's bandwidth. The relay allows them too. |
+| `github.com`, `*.github.com`, `*.githubusercontent.com`, `gitlab.com`, `codeberg.org`, `pushin.eu`, `api.anthropic.com`, `platform.claude.com` | Relay, after consent. |
+| `api.github.com`, `raw.githubusercontent.com` | Browser fetch. These hosts are also permitted by the relay. |
 
-A host goes one way for all its paths: over the relay the TLS is the
-page's own, so neither the gateway nor the relay sees a request's path,
-and an HTTP client reuses one connection for all of them. So
-`api.anthropic.com` takes the relay, every path and every request: its
-Messages API sends CORS headers (with
-`anthropic-dangerous-direct-browser-access`, which the gateway's
-`fetch()` adds), but Claude Code's `/api/claude_code/settings` there
-does not, and with a subscription's OAuth token the Messages API too
-answers `401 CORS requests are not allowed for this Organization because
-of its settings`. Not even a Node.js process's request, whose path its
-`https.request` knows, goes by `fetch()` (tried, then dropped,
-2026-10-23). Without the relay (no backend), it is `fetch()` as before:
-the Messages API with an API key only.
+Routing is per host, not per HTTP path. The relay cannot see paths inside
+TLS, and clients may reuse a connection for several requests. In
+particular, `api.anthropic.com` uses the relay for all paths: some
+endpoints lack CORS support, and subscription OAuth requests can be
+rejected by the browser-facing API even when API-key requests work.
+Without a backend relay, fetch remains the fallback and is subject to
+those restrictions.
 
-Not `gen_tcp` to an address, nor
-names (DNS): those stay the tailnet's. git.wasm's HTTPS helper
-(`git-remote.ts`, no TLS of its own) keeps `/git/`.
+The relay does not provide DNS or arbitrary `gen_tcp` access. Those need
+Tailscale. Git's WebAssembly HTTPS helper has no TLS implementation and
+continues to use `/git/` for cloning and fetching.
+
+Tests cover the backend relay and socket, browser transport, consent and
+end-to-end connections. See `backend/test/playground/relay*`,
+`backend/test/playground_web/relay_socket_test.exs`,
+`app/test/unit/relay*.test.ts` and `app/test/e2e/relay.spec.ts`.
+The browser integration tests require the backend at `BACKEND`
+(default `http://localhost:4000`) and skip if it is unavailable.
 
 ## The socket
 
@@ -108,10 +84,10 @@ kind's payload:
 | 6 `CLOSE` (the id is gone) | 5 `END` (the host closed; the id is gone) |
 | 7 `ACK` n::32 (bytes read) | 7 `ACK` n::32 (bytes passed on) |
 
-Each connection is a process (`Playground.Relay.Connection`, under
-`Playground.Relay.Supervisor`) that watches its socket's. The page's
-WebSocket opens with the first connection and closes 30 s after its
-last.
+Each connection runs in a `Playground.Relay.Connection` process under
+`Playground.Relay.Supervisor` and monitors its WebSocket process. The
+browser opens the WebSocket for the first connection and closes it
+30 seconds after the last connection ends.
 
 **What it lets through.** A connection opens only
 
@@ -123,10 +99,10 @@ last.
   server name is that host (`Playground.Relay.ClientHello`, within the
   first record, at most 16 KiB). Plain text (`not_tls`) and another name
   (`server_name`) end the connection before a byte reaches the host.
-  The server name is what closes domain fronting: several listed hosts
-  are on CDNs (Fastly, Cloudflare) that would serve any of their
-  customers at the same address. ECH would fail the check (its outer
-  name is the CDN's); neither OTP's `ssl` nor `tls.wasm` sends it.
+  Matching SNI prevents the client from selecting an unrelated TLS host
+  at a shared CDN address. It does not inspect encrypted HTTP headers.
+  An ECH outer name that differs from the requested host fails this
+  check; neither OTP's `ssl` nor `tls.wasm` currently sends ECH.
 
 **Limits** (`config :playground, Playground.Relay`, the moduledoc):
 
@@ -144,14 +120,15 @@ The host's bytes are read while the page has acknowledged all but a
 window of them. The page acknowledges what it hands on, so a slow node
 holds the relay back, not the backend's memory.
 
-**Origins.** Only projects' exec frames open it, each on its own
-subdomain of the usercontent domain: `PLAYGROUND_RELAY_ORIGINS`
-(comma-separated host names, `*.domain` for its subdomains;
-`*.run-elixir-usercontent.org` by default). Unset when developing: any.
-The list is the gate, not the frame: a page elsewhere could only reach
-the listed hosts, with TLS it does itself.
+**Origins.** Production uses `PLAYGROUND_RELAY_ORIGINS` to allow the
+usercontent frames that open the socket. It accepts comma-separated
+host names and `*.domain` patterns; the default is
+`*.run-elixir-usercontent.org`. Development accepts any origin when the
+setting is unset. Origin checks are additional browser restrictions;
+the destination allowlist and TLS checks apply to every client.
 
-**Nothing is logged** about who reached which host.
+The relay implementation does not log client-to-destination activity.
+Reverse-proxy and deployment logging are configured separately.
 
 ## Not built yet
 

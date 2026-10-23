@@ -6,17 +6,14 @@ last_updated: 2026-10-23
 
 # The backend (`backend`)
 
-The site is static; the backend is what it can't be: a Phoenix API app
-(`mix phx.new --no-html --no-assets`, app `:playground`) that builds NIF
-libraries to WebAssembly on request, and relays live sessions between
-browsers ([collaboration.md](collaboration.md)). It runs at
-run-elixir.steffend.me for its admin, and answers the playground's
-pages at `/socket` on run-elixir.dev (the apex: every page), and at
-`/api/nif/` there and on the usercontent domain, whose exec frames' nodes
-fetch NIF builds ([frames.md](frames.md)).
+The Phoenix backend provides three services for the static frontend:
+WebAssembly NIF builds, encrypted live-session messaging, and a restricted
+TCP relay. Project applications still run in the browser.
 
-Its sandbox, notifications and GitHub sign-in come from SCA (~/sca), a
-different project, cut down to what the backend needs.
+The deployment examples use `run-elixir.steffend.me` for administration.
+The apex proxies `/socket` for live sessions and `/api/nif/` for builds.
+The usercontent domain proxies `/api/nif/` and `/relay` for project
+runtime requests. See [deploy.md](deploy.md) for routing and origin checks.
 
 ## Building a NIF library
 
@@ -183,8 +180,8 @@ checkout is in.
 
 After building the artifacts anew (a new erl_nif layer, say), restart the
 app: it reads the toolchain once. It listens on `127.0.0.1:PORT`; Caddy
-terminates TLS in front: the admin's site, and `/api/nif/` and `/socket`
-on run-elixir.dev's ([deploy.md](deploy.md#caddy) has both). Caddy's
+terminates TLS in front: the admin's site, plus `/api/nif/` and `/socket`
+on the apex and `/api/nif/` and `/relay` on the usercontent domain ([deploy.md](deploy.md#caddy) has both). Caddy's
 `handle` blocks are exclusive, so these never reach the static site's
 fallback.
 
