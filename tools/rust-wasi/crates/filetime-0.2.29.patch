@@ -1,0 +1,80 @@
+diff -ruN filetime-0.2.29.orig/Cargo.toml filetime-0.2.29/Cargo.toml
+--- a/Cargo.toml	2026-10-23 08:51:14.878618163 +0000
++++ b/Cargo.toml	2026-10-23 08:51:33.799831228 +0000
+@@ -44,6 +44,9 @@
+ [dev-dependencies.tempfile]
+ version = "3"
+ 
++[target."cfg(target_os = \"wasi\")".dependencies.libc]
++version = "0.2.27"
++
+ [target."cfg(unix)".dependencies.libc]
+ version = "0.2.27"
+ 
+diff -ruN filetime-0.2.29.orig/src/lib.rs filetime-0.2.29/src/lib.rs
+--- a/src/lib.rs	2026-10-23 08:51:14.878618163 +0000
++++ b/src/lib.rs	2026-10-23 08:51:33.799831228 +0000
+@@ -47,6 +47,9 @@
+     } else if #[cfg(windows)] {
+         #[path = "windows.rs"]
+         mod imp;
++    } else if #[cfg(target_os = "wasi")] {
++        #[path = "wasi.rs"]
++        mod imp;
+     } else if #[cfg(all(target_family = "wasm", not(target_os = "emscripten")))] {
+         #[path = "wasm.rs"]
+         mod imp;
+diff -ruN filetime-0.2.29.orig/src/wasi.rs filetime-0.2.29/src/wasi.rs
+--- a/src/wasi.rs	1970-01-01 00:00:00.000000000 +0000
++++ b/src/wasi.rs	2026-10-23 08:51:33.799831228 +0000
+@@ -0,0 +1,50 @@
++//! WASI: times from std's metadata, and a symbolic link's own times by
++//! wasi-libc's utimensat (path_filestat_set_times, not following it).
++
++use crate::FileTime;
++use std::ffi::CString;
++use std::fs;
++use std::io;
++use std::os::wasi::ffi::OsStrExt;
++use std::path::Path;
++
++pub fn set_symlink_file_times(p: &Path, atime: FileTime, mtime: FileTime) -> io::Result<()> {
++    let path = CString::new(p.as_os_str().as_bytes())
++        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains a nul byte"))?;
++    let times = [timespec(atime), timespec(mtime)];
++    let result = unsafe {
++        libc::utimensat(libc::AT_FDCWD, path.as_ptr(), times.as_ptr(), libc::AT_SYMLINK_NOFOLLOW)
++    };
++    if result == 0 {
++        Ok(())
++    } else {
++        Err(io::Error::last_os_error())
++    }
++}
++
++fn timespec(time: FileTime) -> libc::timespec {
++    libc::timespec {
++        tv_sec: time.seconds(),
++        tv_nsec: time.nanoseconds() as _,
++    }
++}
++
++fn from(time: io::Result<std::time::SystemTime>) -> Option<FileTime> {
++    time.ok().map(FileTime::from_system_time)
++}
++
++pub fn from_last_modification_time(meta: &fs::Metadata) -> FileTime {
++    from(meta.modified()).unwrap_or_else(FileTime::zero)
++}
++
++pub fn from_last_access_time(meta: &fs::Metadata) -> FileTime {
++    from(meta.accessed()).unwrap_or_else(FileTime::zero)
++}
++
++pub fn from_creation_time(meta: &fs::Metadata) -> Option<FileTime> {
++    from(meta.created())
++}
++
++pub fn open(path: &Path) -> io::Result<fs::File> {
++    fs::File::open(path)
++}

@@ -79,8 +79,8 @@ runs on any WASI host.
 
 ## Patched crates (`crates/`)
 
-What std cannot fix: crates that leave networking out on preview 1, or
-take `wasm32` for the browser. Each `crates/NAME-VERSION.patch` is applied
+What std cannot fix: crates that leave networking out on preview 1, take
+`wasm32` for the browser, or fail on it where WASI could do it. Each `crates/NAME-VERSION.patch` is applied
 to that release from crates.io (`target/rust-wasi/crates/`), and every
 build through `cargo()` gets them as `[patch.crates-io]`, with
 `--cfg tokio_unstable` (behind which tokio has WASI's networking). A
@@ -94,6 +94,8 @@ the patch was not used).
 | hyper-util 0.1.21 | No socket2 (which has no preview 1): `HttpConnector` connects by tokio's `TcpStream::connect`, without socket options; `GaiResolver` resolves in a task, not on the blocking pool. |
 | reqwest 0.12.28 | Its native client (hyper, tokio) rather than the browser's: `wasm32` means the browser only off WASI. |
 | native-tls 0.2.18 | A backend over rustls (ring) instead of OpenSSL (`src/imp/rustls.rs`), so `default-tls`, reqwest's default, builds: webpki-roots' roots and `SSL_CERT_FILE`'s, added roots, client identities (PKCS#8), ALPN, `danger_accept_invalid_certs` (signatures still checked) and `_hostnames`, TLS 1.2 and 1.3. No PKCS#12 identities, no `tls_server_end_point`, and `buffered_read_size` is 0. hyper-tls, tokio-native-tls and other native-tls users build with it. |
+| tar 0.4.46 | Unpacks: no permissions to set (WASI has no modes; tar's `wasm32` code failed for trying), symbolic links by `path_symlink`. Archives from the files: their modification time, a directory's or a file's usual mode (`fill_platform_from` was `unimplemented!`). |
+| filetime 0.2.29 | Times from std's metadata (were `unimplemented!`), and a symbolic link's own by wasi-libc's `utimensat`. |
 
 So `reqwest::get("http://localhost:4000/")` on a `current_thread` runtime
 works (`tools/rust-wasi/test-async`, `async-check`). A connect blocks the
@@ -129,9 +131,12 @@ Firefox and WebKit.
 
 ## Not done
 
-- **More crates:** tar's `wasm32` code still fails when it sets
-  permissions (a patch for `crates/`). openssl-sys has no WASI: crates
-  that use OpenSSL itself rather than native-tls do not build.
+- **OpenSSL:** openssl-sys has no WASI: crates that use OpenSSL itself
+  rather than native-tls do not build.
+- **File modes:** preview 1 has none (no mode in `filestat`, no call to
+  set one), so `chmod` succeeds and keeps nothing. Keeping them (git's
+  `core.filemode`, `chmod +x`) would take the playground's files storing
+  them and an import of its own.
 - **HTTPS to the internet:** needs TCP beyond the tailnet (the planned
   relay); the certificates are checked already.
 - **Building in the playground:** `cargo` itself does not run there.

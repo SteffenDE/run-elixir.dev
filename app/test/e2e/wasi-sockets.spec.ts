@@ -132,7 +132,7 @@ test("a Rust program's std connects to the project's servers and serves them", a
     `reqwest https${check}`,
     `reqwest https native-tls${check}`,
   ]);
-  for (const name of ['tokio bind', 'tokio connect', 'tokio timer', 'reqwest', ...https])
+  for (const name of ['tokio bind', 'tokio connect', 'tokio timer', 'reqwest', ...https, 'tar'])
     expect(tokio).toContain(`ok ${name}`);
 
   // A Node.js server, and a C program's (a neighbor in the same network).

@@ -17,7 +17,8 @@ Other builds import this file: cargo(...) runs cargo with it in Docker.
 
 crates/NAME-VERSION.patch: crates patched for the playground's WASI
 (networking that upstream leaves out on preview 1: mio, tokio, hyper-util,
-reqwest; native-tls over rustls, as there is no OpenSSL), each applied to its release from crates.io in
+reqwest; native-tls over rustls, as there is no OpenSSL; tar and
+filetime, whose wasm32 code fails where WASI need not), each applied to its release from crates.io in
 target/rust-wasi/crates/, which every build gets as [patch.crates-io]
 (a program on another version of one keeps that version, unpatched).
 Builds also get --cfg tokio_unstable, behind which tokio has WASI's

@@ -1,0 +1,116 @@
+diff -ruN tar-0.4.46.orig/src/entry.rs tar-0.4.46/src/entry.rs
+--- a/src/entry.rs	2026-10-23 08:51:14.756616788 +0000
++++ b/src/entry.rs	2026-10-23 08:51:14.892618321 +0000
+@@ -593,12 +593,19 @@
+             }
+             return Ok(Unpacked::__Nonexhaustive);
+ 
+-            #[cfg(target_arch = "wasm32")]
++            #[cfg(all(target_arch = "wasm32", not(target_os = "wasi")))]
+             #[allow(unused_variables)]
+             fn symlink(src: &Path, dst: &Path) -> io::Result<()> {
+                 Err(io::Error::new(io::ErrorKind::Other, "Not implemented"))
+             }
+ 
++            // std's only stable symlink for WASI (path_symlink).
++            #[cfg(target_os = "wasi")]
++            #[allow(deprecated)]
++            fn symlink(src: &Path, dst: &Path) -> io::Result<()> {
++                fs::soft_link(src, dst)
++            }
++
+             #[cfg(windows)]
+             fn symlink(src: &Path, dst: &Path) -> io::Result<()> {
+                 ::std::os::windows::fs::symlink_file(src, dst)
+@@ -845,7 +852,7 @@
+             }
+         }
+ 
+-        #[cfg(target_arch = "wasm32")]
++        #[cfg(all(target_arch = "wasm32", not(target_os = "wasi")))]
+         #[allow(unused_variables)]
+         fn _set_perms(
+             dst: &Path,
+@@ -857,6 +864,18 @@
+             Err(io::Error::new(io::ErrorKind::Other, "Not implemented"))
+         }
+ 
++        // WASI has no file modes: there are none to set.
++        #[cfg(target_os = "wasi")]
++        fn _set_perms(
++            _dst: &Path,
++            _f: Option<&mut std::fs::File>,
++            _mode: u32,
++            _mask: u32,
++            _preserve: bool,
++        ) -> io::Result<()> {
++            Ok(())
++        }
++
+         #[cfg(all(unix, not(target_arch = "wasm32"), feature = "xattr"))]
+         fn set_xattrs(me: &mut EntryFields, dst: &Path) -> io::Result<()> {
+             use std::ffi::OsStr;
+diff -ruN tar-0.4.46.orig/src/header.rs tar-0.4.46/src/header.rs
+--- a/src/header.rs	2026-10-23 08:51:14.756616788 +0000
++++ b/src/header.rs	2026-10-23 08:52:28.291442487 +0000
+@@ -20,7 +20,7 @@
+ ///
+ /// This value, chosen after careful deliberation, corresponds to _Jul 23, 2006_,
+ /// which is the date of the first commit for what would become Rust.
+-#[cfg(all(any(unix, windows), not(target_arch = "wasm32")))]
++#[cfg(any(all(any(unix, windows), not(target_arch = "wasm32")), target_os = "wasi"))]
+ pub const DETERMINISTIC_TIMESTAMP: u64 = 1153704088;
+ 
+ pub(crate) const BLOCK_SIZE: u64 = 512;
+@@ -779,12 +779,38 @@
+         }
+     }
+ 
+-    #[cfg(target_arch = "wasm32")]
++    #[cfg(all(target_arch = "wasm32", not(target_os = "wasi")))]
+     #[allow(unused_variables)]
+     fn fill_platform_from(&mut self, meta: &fs::Metadata, mode: HeaderMode) {
+         unimplemented!();
+     }
+ 
++    // WASI has a modification time, but no modes or owners: a directory's
++    // and a file's usual modes, root's ids.
++    #[cfg(target_os = "wasi")]
++    fn fill_platform_from(&mut self, meta: &fs::Metadata, mode: HeaderMode) {
++        let mtime = match mode {
++            HeaderMode::Complete => meta
++                .modified()
++                .ok()
++                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
++                .map_or(0, |since| since.as_secs()),
++            HeaderMode::Deterministic => DETERMINISTIC_TIMESTAMP,
++        };
++        self.set_mtime(mtime);
++        self.set_uid(0);
++        self.set_gid(0);
++        self.set_mode(if meta.is_dir() { 0o755 } else { 0o644 });
++        let kind = meta.file_type();
++        self.set_entry_type(if kind.is_dir() {
++            EntryType::Directory
++        } else if kind.is_symlink() {
++            EntryType::Symlink
++        } else {
++            EntryType::Regular
++        });
++    }
++
+     #[cfg(all(unix, not(target_arch = "wasm32")))]
+     fn fill_platform_from(&mut self, meta: &fs::Metadata, mode: HeaderMode) {
+         match mode {
+diff -ruN tar-0.4.46.orig/src/lib.rs tar-0.4.46/src/lib.rs
+--- a/src/lib.rs	2026-10-23 08:51:14.756616788 +0000
++++ b/src/lib.rs	2026-10-23 08:52:28.291442487 +0000
+@@ -46,7 +46,7 @@
+ pub use crate::entry::{Entry, Unpacked};
+ pub use crate::entry_type::EntryType;
+ pub use crate::header::GnuExtSparseHeader;
+-#[cfg(all(any(unix, windows), not(target_arch = "wasm32")))]
++#[cfg(any(all(any(unix, windows), not(target_arch = "wasm32")), target_os = "wasi"))]
+ pub use crate::header::DETERMINISTIC_TIMESTAMP;
+ pub use crate::header::{GnuHeader, GnuSparseHeader, Header, HeaderMode, OldHeader, UstarHeader};
+ pub use crate::pax::{PaxExtension, PaxExtensions};

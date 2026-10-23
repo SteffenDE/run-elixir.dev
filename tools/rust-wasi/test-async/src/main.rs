@@ -1,4 +1,5 @@
-//! tokio's networking and reqwest on the playground's std, each check a
+//! The patched crates (tools/rust-wasi/crates) on the playground's std:
+//! tokio's networking, reqwest, native-tls, tar and filetime. Each check a
 //! line: `ok NAME` or `FAILED NAME: why` (app/test/e2e/wasi-sockets.spec.ts).
 //!
 //!     async-check            a tokio server and client of its own, reqwest to it
@@ -70,6 +71,44 @@ async fn checks() {
     }.await);
 
     tls_checks().await;
+    check("tar", tar_check());
+}
+
+/// A directory (a file, a directory, a symbolic link) archived by tar's
+/// Builder and unpacked by its Archive elsewhere, as it was; filetime's
+/// times from the metadata.
+fn tar_check() -> Result<(), String> {
+    let e = |e: std::io::Error| e.to_string();
+    let root = std::env::temp_dir().join(format!("tar-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let source = root.join("source");
+    std::fs::create_dir_all(source.join("dir")).map_err(e)?;
+    std::fs::write(source.join("dir/file.txt"), "hello from tar").map_err(e)?;
+    #[allow(deprecated)]
+    std::fs::soft_link("dir/file.txt", source.join("link")).map_err(e)?;
+
+    let mut builder = tar::Builder::new(Vec::new());
+    builder.follow_symlinks(false);
+    builder.append_dir_all("project", &source).map_err(e)?;
+    let bytes = builder.into_inner().map_err(e)?;
+
+    let target = root.join("target");
+    tar::Archive::new(bytes.as_slice()).unpack(&target).map_err(e)?;
+    let file = std::fs::read_to_string(target.join("project/dir/file.txt")).map_err(e)?;
+    let link = std::fs::read_link(target.join("project/link")).map_err(e)?;
+    let meta = std::fs::metadata(target.join("project/dir/file.txt")).map_err(e)?;
+    let mtime = filetime::FileTime::from_last_modification_time(&meta);
+    let _ = std::fs::remove_dir_all(&root);
+    if file != "hello from tar" {
+        return Err(format!("file: {file:?}"));
+    }
+    if link != std::path::Path::new("dir/file.txt") {
+        return Err(format!("link: {link:?}"));
+    }
+    if mtime.unix_seconds() < 0 {
+        return Err(format!("mtime: {mtime}"));
+    }
+    Ok(())
 }
 
 /// A TLS server of its own (rustls over ring, a certificate for localhost
