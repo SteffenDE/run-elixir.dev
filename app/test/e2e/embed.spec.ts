@@ -296,3 +296,155 @@ test("commands: stderr apart, input as it comes, signals, a terminal, the embedd
   ]);
   expect(fromNode).toMatchObject({ stdout: 'answered /from-elixir\n', code: 0 });
 });
+
+// A scripted Messages API on the sandbox's port 3456: a Bash tool call,
+// then a text saying what it answered (no tools asked for: a title).
+const MOCK_API = `const http = require('http');
+let n = 0;
+http.createServer((req, res) => {
+  let data = '';
+  req.on('data', (c) => (data += c));
+  req.on('end', () => {
+    if (!req.url.startsWith('/v1/messages') || req.url.includes('count_tokens')) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ input_tokens: 10 }));
+    }
+    const body = JSON.parse(data || '{}');
+    const results = body.messages.flatMap((m) => (Array.isArray(m.content) ? m.content : [])).filter((c) => c.type === 'tool_result');
+    const content = !body.tools?.length
+      ? [{ type: 'text', text: 'title' }]
+      : results.length
+        ? [{ type: 'text', text: 'BASH SAID: ' + JSON.stringify(results[0].content) }]
+        : [{ type: 'tool_use', id: 'toolu_1', name: 'Bash', input: { command: 'echo from-acp $((6*7)) | tee /work/acp.txt', description: 'test' } }];
+    const stop = content[0].type === 'tool_use' ? 'tool_use' : 'end_turn';
+    const message = { id: 'msg_' + ++n, type: 'message', role: 'assistant', model: body.model, content, stop_reason: stop, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 10 } };
+    if (!body.stream) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify(message));
+    }
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    const ev = (type, d) => res.write('event: ' + type + '\\ndata: ' + JSON.stringify({ type, ...d }) + '\\n\\n');
+    ev('message_start', { message: { ...message, content: [], stop_reason: null } });
+    content.forEach((b, index) => {
+      if (b.type === 'text') {
+        ev('content_block_start', { index, content_block: { type: 'text', text: '' } });
+        ev('content_block_delta', { index, delta: { type: 'text_delta', text: b.text } });
+      } else {
+        ev('content_block_start', { index, content_block: { ...b, input: {} } });
+        ev('content_block_delta', { index, delta: { type: 'input_json_delta', partial_json: JSON.stringify(b.input) } });
+      }
+      ev('content_block_stop', { index });
+    });
+    ev('message_delta', { delta: { stop_reason: stop, stop_sequence: null }, usage: { output_tokens: 10 } });
+    ev('message_stop', {});
+    res.end();
+  });
+}).listen(3456, () => console.log('mock listening'));
+`;
+
+// Tidewave's agent: claude-agent-acp over pipes, newline-delimited
+// JSON-RPC on its stdin and stdout (stderr apart), which runs the
+// playground's claude through the Agent SDK (CLAUDE_CODE_EXECUTABLE).
+test('the ACP agent runs Claude Code through the Agent SDK, over pipes', async ({ page }) => {
+  test.setTimeout(900_000);
+  await embedded(page, { template: 'empty' });
+  await page.evaluate((mock) => window.sandbox.fs.write('/work/mock.cjs', mock), MOCK_API);
+  await page.evaluate(async () => {
+    const mock = window.sandbox.spawn(['node', '/work/mock.cjs']);
+    await new Promise<void>((resolve) =>
+      mock.onStdout((bytes: Uint8Array) => {
+        if (new TextDecoder().decode(bytes).includes('mock listening')) resolve();
+      }),
+    );
+  });
+  const result = await page.evaluate(async () => {
+    const agent = window.sandbox.spawn('npx -y @agentclientprotocol/claude-agent-acp@0.85.1', {
+      cwd: '/work',
+      env: { ANTHROPIC_BASE_URL: 'http://localhost:3456', ANTHROPIC_API_KEY: 'sk-ant-none' },
+    });
+    const log: string[] = [];
+    let stderr = '';
+    agent.onStderr((bytes: Uint8Array) => (stderr += new TextDecoder().decode(bytes)));
+    const waiting = new Map<number, (message: { result?: unknown; error?: unknown }) => void>();
+    const updates: unknown[] = [];
+    const nonJson: string[] = [];
+    let buffer = '';
+    const send = (message: object) => agent.write(`${JSON.stringify(message)}\n`);
+    agent.onStdout((bytes: Uint8Array) => {
+      buffer += new TextDecoder().decode(bytes);
+      let at;
+      while ((at = buffer.indexOf('\n')) >= 0) {
+        const line = buffer.slice(0, at).trim();
+        buffer = buffer.slice(at + 1);
+        if (!line) continue;
+        let message;
+        try {
+          message = JSON.parse(line);
+        } catch {
+          nonJson.push(line);
+          continue;
+        }
+        log.push(line.slice(0, 300));
+        if (message.id !== undefined && !message.method) waiting.get(message.id)?.(message);
+        else if (message.method === 'session/update') updates.push(message.params);
+        else if (message.method === 'session/request_permission') {
+          const allow = message.params.options.find((o: { kind: string }) =>
+            o.kind.startsWith('allow'),
+          );
+          send({
+            jsonrpc: '2.0',
+            id: message.id,
+            result: { outcome: { outcome: 'selected', optionId: allow.optionId } },
+          });
+        } else if (message.id !== undefined)
+          send({ jsonrpc: '2.0', id: message.id, error: { code: -32601, message: 'no' } });
+      }
+    });
+    let next = 0;
+    const call = (method: string, params: object, ms = 600_000) =>
+      new Promise<{ result?: unknown; error?: unknown }>((resolve, reject) => {
+        const id = ++next;
+        waiting.set(id, resolve);
+        send({ jsonrpc: '2.0', id, method, params });
+        setTimeout(
+          () => reject(new Error(`${method}: no answer; stderr: ${stderr.slice(-2000)}`)),
+          ms,
+        );
+      });
+    const started = performance.now();
+    const initialized = await call('initialize', {
+      protocolVersion: 1,
+      clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+    });
+    const session = (await call('session/new', { cwd: '/work', mcpServers: [] })) as {
+      result: { sessionId: string };
+    };
+    const ready = performance.now();
+    const prompted = await call('session/prompt', {
+      sessionId: session.result.sessionId,
+      prompt: [{ type: 'text', text: 'run it' }],
+    });
+    const done = performance.now();
+    agent.kill('SIGTERM');
+    return {
+      initialized,
+      session,
+      prompted,
+      text: JSON.stringify(updates),
+      nonJson,
+      took: { ready: Math.round(ready - started), prompt: Math.round(done - ready) },
+      stderr: stderr.slice(-2000),
+    };
+  });
+  console.log('acp:', JSON.stringify(result.took), result.stderr);
+  expect(result.nonJson).toEqual([]);
+  expect(result.initialized).toHaveProperty('result.protocolVersion', 1);
+  expect(result.session.result.sessionId).toBeTruthy();
+  expect(result.prompted).toHaveProperty('result.stopReason', 'end_turn');
+  expect(result.text).toContain('BASH SAID');
+  expect(result.text).toContain('from-acp 42');
+  const written = await page.evaluate(async () =>
+    new TextDecoder().decode(await window.sandbox.fs.read('/work/acp.txt')),
+  );
+  expect(written).toBe('from-acp 42\n');
+});

@@ -646,7 +646,23 @@ function runProgram(program: Program, process: Process, context: Context): Promi
     };
     process.onkill = () => inner.onkill?.();
     process.onowner = () => inner.onowner?.();
-    process.oninput = (bytes) => inner.oninput?.(bytes);
+    // What comes before the program reads (npx's install, node's start)
+    // waits for it, as a pipe's would.
+    const early: (Uint8Array | null)[] = [];
+    let reader: Process['oninput'] = null;
+    Object.defineProperty(inner, 'oninput', {
+      get: () => reader,
+      set: (read: Process['oninput']) => {
+        reader = read;
+        // (Each may set another reader, or none.)
+        while (early.length) {
+          const next: Process['oninput'] = reader;
+          if (!next) break;
+          next(early.shift()!);
+        }
+      },
+    });
+    process.oninput = (bytes) => (reader ? reader(bytes) : void early.push(bytes));
     process.onresize = (columns, rows) => inner.onresize?.(columns, rows);
     Promise.resolve(program(inner, context)).catch((error) => {
       inner.writeError!(`${(error as Error).message}\n`);
