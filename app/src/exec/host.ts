@@ -436,9 +436,9 @@ const startNode: StartNode = (command, { cwd, env, tty }, output, exit, terminal
     runtime: start.runtime,
     files,
     ...nodeServices(),
-    onoutput(bytes) {
+    onoutput(bytes, fd) {
       tails.set(node, ((tails.get(node) ?? '') + new TextDecoder().decode(bytes)).slice(-TAIL));
-      output(bytes);
+      output(bytes, fd);
     },
     onexit(code) {
       ended.push({ command: commands.get(node) ?? '', code, output: tails.get(node) ?? '' });
@@ -451,7 +451,7 @@ const startNode: StartNode = (command, { cwd, env, tty }, output, exit, terminal
     },
     onstatus(text) {
       if (!text.startsWith('failed')) return;
-      output(encoder.encode(`${command[0]}: ${text}\n`));
+      output(encoder.encode(`${command[0]}: ${text}\n`), 2);
       exit(1);
     },
     onlistening: updatePeers,
@@ -696,7 +696,7 @@ const handlers = {
       runtime: start.runtime,
       files,
       ...nodeServices(),
-      onoutput: (bytes, fd = 1) => rpc.emit('spawnOutput', { id, fd, bytes }, [bytes.buffer]),
+      onoutput: (bytes, fd) => rpc.emit('spawnOutput', { id, fd, bytes }, [bytes.buffer]),
       onstatus(text) {
         if (!text.startsWith('failed')) return;
         rpc.emit('spawnOutput', { id, fd: 2, bytes: encoder.encode(`${text}\n`) });
