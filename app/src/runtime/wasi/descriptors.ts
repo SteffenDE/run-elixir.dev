@@ -7,6 +7,7 @@ import type { Endpoint, Waiting } from './net';
 import { spawn, type Process } from './process';
 import type { Pipe } from './pipe';
 import type { SharedFile } from './shared';
+import { acceptSocket, readSocket, writeSocket, type Socket } from './sockets';
 import type { WASI } from '.';
 
 // An open descriptor: a node of the tree, a standard stream, a shared file,
@@ -46,6 +47,8 @@ export interface Descriptor {
   listener?: Waiting[];
   port?: number;
   endpoint?: Endpoint;
+  // A program's TCP socket (sockets.ts).
+  socket?: Socket;
 }
 
 // The calls on what is not shared (all of them, when nothing is).
@@ -70,13 +73,19 @@ export function descriptors(wasi: WASI): Omit<Local, Basic> {
       const entry = wasi.fds.get(fd);
       if (!entry) return E.BADF;
       const v = wasi.view();
-      const type = entry.stream
-        ? FILETYPE.CHAR
-        : entry.node instanceof Dir
-          ? FILETYPE.DIR
-          : FILETYPE.REG;
+      const type = entry.socket
+        ? FILETYPE.SOCKET_STREAM
+        : entry.stream
+          ? FILETYPE.CHAR
+          : entry.node instanceof Dir
+            ? FILETYPE.DIR
+            : FILETYPE.REG;
       v.setUint8(ptr, entry.pipe ? FILETYPE.CHAR : type);
-      v.setUint16(ptr + 2, entry.append ? FDFLAGS.APPEND : 0, true);
+      v.setUint16(
+        ptr + 2,
+        (entry.append ? FDFLAGS.APPEND : 0) | (entry.socket?.nonblocking ? FDFLAGS.NONBLOCK : 0),
+        true,
+      );
       // wasi-libc's isatty: a character device that cannot seek or tell.
       const tty = entry.stream && (entry.tty ?? wasi.tty);
       const rights = tty ? ~(4n | 32n) & 0xffffffffffffffffn : 0xffffffffffffffffn;
@@ -84,10 +93,17 @@ export function descriptors(wasi: WASI): Omit<Local, Basic> {
       v.setBigUint64(ptr + 16, rights, true);
       return ok;
     },
-    fd_fdstat_set_flags: () => ok,
+    // O_NONBLOCK on a socket; other flags change nothing.
+    fd_fdstat_set_flags(fd, flags) {
+      const entry = wasi.fds.get(fd);
+      if (!entry) return E.BADF;
+      if (entry.socket) entry.socket.nonblocking = !!(flags & FDFLAGS.NONBLOCK);
+      return ok;
+    },
     fd_close(fd) {
       if (!wasi.fds.has(fd) || fd < 3) return fd < 3 ? ok : E.BADF;
       const entry = wasi.fds.get(fd)!;
+      entry.socket?.close();
       if (entry.endpoint) entry.endpoint.peer.close();
       if (entry.listener) {
         wasi.network.listeners.delete(entry.port!);
@@ -164,7 +180,11 @@ export function descriptors(wasi: WASI): Omit<Local, Basic> {
       wasi.pump();
       let total = 0;
       const net = entry.endpoint || entry.listener;
-      if (entry.pipe) {
+      if (entry.socket) {
+        const read = readSocket(wasi, entry.socket, wasi.iovecs(iovs, count));
+        if (read.errno) return read.errno;
+        total = read.total;
+      } else if (entry.pipe) {
         if (!entry.reads) return E.BADF;
         const want = wasi.iovecs(iovs, count).reduce((n, [, len]) => n + len, 0);
         const bytes = entry.pipe.read(want);
@@ -269,6 +289,12 @@ export function descriptors(wasi: WASI): Omit<Local, Basic> {
           if (took < len) break;
         }
         wasi.view().setUint32(nwrittenPtr, total, true);
+        return ok;
+      }
+      if (entry.socket) {
+        const written = writeSocket(wasi, entry.socket, wasi.iovecs(iovs, count));
+        if (written.errno) return written.errno;
+        wasi.view().setUint32(nwrittenPtr, written.total, true);
         return ok;
       }
       for (const [ptr, len] of wasi.iovecs(iovs, count)) {
@@ -516,7 +542,43 @@ export function descriptors(wasi: WASI): Omit<Local, Basic> {
       wasi.view().setUint32(usedPtr, target.length, true);
       return ok;
     },
-    sock_accept: () => E.NOSYS,
-    sock_shutdown: () => E.NOSYS,
+    sock_accept(fd, _flags, fdPtr) {
+      const socket = wasi.fds.get(fd)?.socket;
+      if (!socket) return wasi.fds.has(fd) ? E.NOTSOCK : E.BADF;
+      wasi.pump();
+      const { errno, accepted } = acceptSocket(wasi, socket);
+      if (errno) return errno;
+      const opened = wasi.next++;
+      wasi.fds.set(opened, { socket: accepted });
+      wasi.view().setUint32(fdPtr, opened, true);
+      return ok;
+    },
+    sock_recv(fd, iovs, count, flags, readPtr, flagsPtr) {
+      const socket = wasi.fds.get(fd)?.socket;
+      if (!socket) return wasi.fds.has(fd) ? E.NOTSOCK : E.BADF;
+      wasi.pump();
+      // RECV_PEEK (1); RECV_WAITALL (2) takes what there is.
+      const read = readSocket(wasi, socket, wasi.iovecs(iovs, count), !!(flags & 1));
+      if (read.errno) return read.errno;
+      wasi.view().setUint32(readPtr, read.total, true);
+      wasi.view().setUint16(flagsPtr, 0, true);
+      return ok;
+    },
+    sock_send(fd, iovs, count, _flags, writtenPtr) {
+      const socket = wasi.fds.get(fd)?.socket;
+      if (!socket) return wasi.fds.has(fd) ? E.NOTSOCK : E.BADF;
+      const written = writeSocket(wasi, socket, wasi.iovecs(iovs, count));
+      if (written.errno) return written.errno;
+      wasi.view().setUint32(writtenPtr, written.total, true);
+      return ok;
+    },
+    // SHUT_WR (2) ends what this end sends; SHUT_RD (1) changes nothing.
+    sock_shutdown(fd, how) {
+      const socket = wasi.fds.get(fd)?.socket;
+      if (!socket) return wasi.fds.has(fd) ? E.NOTSOCK : E.BADF;
+      if (!socket.endpoint) return E.NOTCONN;
+      if (how & 2) socket.endpoint.peer.end();
+      return ok;
+    },
   };
 }

@@ -85,6 +85,312 @@ index 46d5d33..91efe7a 100644
  #[cfg(target_os = "vxworks")]
  pub fn set_perm_nofollow(_p: &CStr, _perm: FilePermissions) -> io::Result<()> {
      // VxWorks has no `O_NOFOLLOW`, and its `fchmodat` rejects
+diff --git a/std/src/sys/net/connection/wasip1.rs b/std/src/sys/net/connection/wasip1.rs
+index d461ea8..0ef89fd 100644
+--- a/std/src/sys/net/connection/wasip1.rs
++++ b/std/src/sys/net/connection/wasip1.rs
+@@ -8,6 +8,82 @@ use crate::sys::fd::FileDesc;
+ use crate::sys::{AsInner, FromInner, IntoInner, err2io, unsupported};
+ use crate::time::Duration;
+ 
++// TCP for the Elixir playground's WASI programs: its host's `sockets`
++// imports (the playground's app/src/runtime/wasi/sockets.ts), as its C
++// tools get them through wasi-compat. Reading, writing, accepting and
++// shutting down are WASI's own calls on the socket's descriptor. An
++// address crosses as a record: its family (4 or 6), its port, 16 bytes.
++// A host without the imports fails to instantiate only programs that make
++// a socket (wasm-ld drops imports nothing calls).
++mod host {
++    #[repr(C)]
++    #[derive(Default, Clone, Copy)]
++    pub struct Address {
++        pub family: u16,
++        pub port: u16,
++        pub bytes: [u8; 16],
++    }
++
++    #[link(wasm_import_module = "sockets")]
++    unsafe extern "C" {
++        pub fn socket(family: i32, kind: i32, fd: *mut i32) -> u32;
++        pub fn connect(fd: i32, to: *const Address) -> u32;
++        pub fn bind(fd: i32, at: *const Address) -> u32;
++        pub fn listen(fd: i32, backlog: i32) -> u32;
++        pub fn local(fd: i32, at: *mut Address) -> u32;
++        pub fn peer(fd: i32, at: *mut Address) -> u32;
++        pub fn error(fd: i32, errno: *mut i32) -> u32;
++        pub fn resolve(name: *const u8, len: usize, out: *mut Address, max: i32, count: *mut i32) -> u32;
++    }
++}
++
++fn answer(errno: u32) -> io::Result<()> {
++    if errno == 0 { Ok(()) } else { Err(io::Error::from_raw_os_error(errno as i32)) }
++}
++
++fn record(addr: &SocketAddr) -> host::Address {
++    let mut out = host::Address { port: addr.port(), ..Default::default() };
++    match addr {
++        SocketAddr::V4(v4) => {
++            out.family = 4;
++            out.bytes[..4].copy_from_slice(&v4.ip().octets());
++        }
++        SocketAddr::V6(v6) => {
++            out.family = 6;
++            out.bytes.copy_from_slice(&v6.ip().octets());
++        }
++    }
++    out
++}
++
++fn socket_addr(at: &host::Address) -> SocketAddr {
++    if at.family == 6 {
++        SocketAddr::new(Ipv6Addr::from(at.bytes).into(), at.port)
++    } else {
++        let [a, b, c, d, ..] = at.bytes;
++        SocketAddr::new(Ipv4Addr::new(a, b, c, d).into(), at.port)
++    }
++}
++
++// A new stream socket of `addr`'s family.
++fn new_socket(addr: &SocketAddr) -> io::Result<Socket> {
++    let mut fd = -1;
++    answer(unsafe { host::socket(if addr.is_ipv6() { 6 } else { 4 }, 1, &mut fd) })?;
++    Ok(unsafe { Socket::from_raw_fd(fd) })
++}
++
++fn address_of(socket: &Socket, which: unsafe extern "C" fn(i32, *mut host::Address) -> u32) -> io::Result<SocketAddr> {
++    let mut at = host::Address::default();
++    answer(unsafe { which(socket.as_raw_fd(), &mut at) })?;
++    Ok(socket_addr(&at))
++}
++
++fn take_error(socket: &Socket) -> io::Result<Option<io::Error>> {
++    let mut errno = 0;
++    answer(unsafe { host::error(socket.as_raw_fd(), &mut errno) })?;
++    Ok(if errno == 0 { None } else { Some(io::Error::from_raw_os_error(errno)) })
++}
++
+ pub struct Socket(FileDesc);
+ 
+ pub struct TcpStream {
+@@ -59,32 +135,44 @@ impl FromRawFd for Socket {
+ }
+ 
+ impl TcpStream {
+-    pub fn connect<A: ToSocketAddrs>(_: A) -> io::Result<TcpStream> {
+-        unsupported()
++    pub fn connect<A: ToSocketAddrs>(addr: A) -> io::Result<TcpStream> {
++        super::each_addr(addr, |addr| {
++            let socket = new_socket(addr)?;
++            answer(unsafe { host::connect(socket.as_raw_fd(), &record(addr)) })?;
++            Ok(TcpStream { inner: socket })
++        })
+     }
+ 
+-    pub fn connect_timeout(_: &SocketAddr, _: Duration) -> io::Result<TcpStream> {
+-        unsupported()
++    // The host's connect has no timeout of its own: it ends when the
++    // connection opens or fails.
++    pub fn connect_timeout(addr: &SocketAddr, _: Duration) -> io::Result<TcpStream> {
++        TcpStream::connect(addr)
+     }
+ 
++    // Timeouts are kept by nobody: reads and writes wait as long as it takes.
+     pub fn set_read_timeout(&self, _: Option<Duration>) -> io::Result<()> {
+-        unsupported()
++        Ok(())
+     }
+ 
+     pub fn set_write_timeout(&self, _: Option<Duration>) -> io::Result<()> {
+-        unsupported()
++        Ok(())
+     }
+ 
+     pub fn read_timeout(&self) -> io::Result<Option<Duration>> {
+-        unsupported()
++        Ok(None)
+     }
+ 
+     pub fn write_timeout(&self) -> io::Result<Option<Duration>> {
+-        unsupported()
++        Ok(None)
+     }
+ 
+-    pub fn peek(&self, _: &mut [u8]) -> io::Result<usize> {
+-        unsupported()
++    pub fn peek(&self, buf: &mut [u8]) -> io::Result<usize> {
++        let iovs = [wasip1::Iovec { buf: buf.as_mut_ptr(), buf_len: buf.len() }];
++        let (read, _) = unsafe {
++            wasip1::sock_recv(self.socket().as_raw_fd() as _, &iovs, wasip1::RIFLAGS_RECV_PEEK)
++                .map_err(err2io)?
++        };
++        Ok(read)
+     }
+ 
+     pub fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
+@@ -116,11 +204,11 @@ impl TcpStream {
+     }
+ 
+     pub fn peer_addr(&self) -> io::Result<SocketAddr> {
+-        unsupported()
++        address_of(&self.inner, host::peer)
+     }
+ 
+     pub fn socket_addr(&self) -> io::Result<SocketAddr> {
+-        unsupported()
++        address_of(&self.inner, host::local)
+     }
+ 
+     pub fn shutdown(&self, how: Shutdown) -> io::Result<()> {
+@@ -137,40 +225,41 @@ impl TcpStream {
+         unsupported()
+     }
+ 
++    // Options change nothing: the host's connections have none.
+     pub fn set_linger(&self, _: Option<Duration>) -> io::Result<()> {
+-        unsupported()
++        Ok(())
+     }
+ 
+     pub fn linger(&self) -> io::Result<Option<Duration>> {
+-        unsupported()
++        Ok(None)
+     }
+ 
+     pub fn set_keepalive(&self, _: bool) -> io::Result<()> {
+-        unsupported()
++        Ok(())
+     }
+ 
+     pub fn keepalive(&self) -> io::Result<bool> {
+-        unsupported()
++        Ok(false)
+     }
+ 
+     pub fn set_nodelay(&self, _: bool) -> io::Result<()> {
+-        unsupported()
++        Ok(())
+     }
+ 
+     pub fn nodelay(&self) -> io::Result<bool> {
+-        unsupported()
++        Ok(true)
+     }
+ 
+     pub fn set_ttl(&self, _: u32) -> io::Result<()> {
+-        unsupported()
++        Ok(())
+     }
+ 
+     pub fn ttl(&self) -> io::Result<u32> {
+-        unsupported()
++        Ok(64)
+     }
+ 
+     pub fn take_error(&self) -> io::Result<Option<io::Error>> {
+-        unsupported()
++        take_error(&self.inner)
+     }
+ 
+     pub fn set_nonblocking(&self, state: bool) -> io::Result<()> {
+@@ -220,25 +309,26 @@ pub struct TcpListener {
+ }
+ 
+ impl TcpListener {
+-    pub fn bind<A: ToSocketAddrs>(_: A) -> io::Result<TcpListener> {
+-        unsupported()
++    pub fn bind<A: ToSocketAddrs>(addr: A) -> io::Result<TcpListener> {
++        super::each_addr(addr, |addr| {
++            let socket = new_socket(addr)?;
++            answer(unsafe { host::bind(socket.as_raw_fd(), &record(addr)) })?;
++            answer(unsafe { host::listen(socket.as_raw_fd(), 128) })?;
++            Ok(TcpListener { inner: socket })
++        })
+     }
+ 
+     pub fn socket_addr(&self) -> io::Result<SocketAddr> {
+-        unsupported()
++        address_of(&self.inner, host::local)
+     }
+ 
+     pub fn accept(&self) -> io::Result<(TcpStream, SocketAddr)> {
+         let fd = unsafe {
+             wasip1::sock_accept(self.as_inner().as_inner().as_raw_fd() as _, 0).map_err(err2io)?
+         };
+-
+-        Ok((
+-            TcpStream::from_inner(unsafe { Socket::from_raw_fd(fd as _) }),
+-            // WASI has no concept of SocketAddr yet
+-            // return an unspecified IPv4Addr
+-            SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), 0),
+-        ))
++        let stream = TcpStream::from_inner(unsafe { Socket::from_raw_fd(fd as _) });
++        let peer = stream.peer_addr()?;
++        Ok((stream, peer))
+     }
+ 
+     pub fn duplicate(&self) -> io::Result<TcpListener> {
+@@ -246,23 +336,23 @@ impl TcpListener {
+     }
+ 
+     pub fn set_ttl(&self, _: u32) -> io::Result<()> {
+-        unsupported()
++        Ok(())
+     }
+ 
+     pub fn ttl(&self) -> io::Result<u32> {
+-        unsupported()
++        Ok(64)
+     }
+ 
+     pub fn set_only_v6(&self, _: bool) -> io::Result<()> {
+-        unsupported()
++        Ok(())
+     }
+ 
+     pub fn only_v6(&self) -> io::Result<bool> {
+-        unsupported()
++        Ok(false)
+     }
+ 
+     pub fn take_error(&self) -> io::Result<Option<io::Error>> {
+-        unsupported()
++        take_error(&self.inner)
+     }
+ 
+     pub fn set_nonblocking(&self, state: bool) -> io::Result<()> {
+@@ -484,15 +574,28 @@ impl fmt::Debug for UdpSocket {
+     }
+ }
+ 
+-pub struct LookupHost(!);
++pub struct LookupHost(crate::vec::IntoIter<SocketAddr>);
+ 
+ impl Iterator for LookupHost {
+     type Item = SocketAddr;
+     fn next(&mut self) -> Option<SocketAddr> {
+-        self.0
++        self.0.next()
+     }
+ }
+ 
+-pub fn lookup_host(_host: &str, _port: u16) -> io::Result<LookupHost> {
+-    unsupported()
++/// The host's names: an address as itself, /etc/hosts, localhost.
++pub fn lookup_host(host: &str, port: u16) -> io::Result<LookupHost> {
++    let mut found = [host::Address::default(); 8];
++    let mut count = 0;
++    answer(unsafe { host::resolve(host.as_ptr(), host.len(), found.as_mut_ptr(), 8, &mut count) })
++        .map_err(|_| io::const_error!(io::ErrorKind::NotFound, "failed to lookup address information"))?;
++    let addrs: crate::vec::Vec<SocketAddr> = found[..count as usize]
++        .iter()
++        .map(|at| {
++            let mut addr = socket_addr(at);
++            addr.set_port(port);
++            addr
++        })
++        .collect();
++    Ok(LookupHost(addrs.into_iter()))
+ }
 diff --git a/std/src/sys/pal/wasi/mod.rs b/std/src/sys/pal/wasi/mod.rs
 index 056f632..5ab0a88 100644
 --- a/std/src/sys/pal/wasi/mod.rs

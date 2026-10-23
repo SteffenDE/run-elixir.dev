@@ -14,6 +14,7 @@ import type { Dir, Fetch } from './wasi/fs';
 import { Device, File } from './wasi/fs';
 import { Pipe } from './wasi/pipe';
 import type { Program as PortProgram } from './wasi/process';
+import type { Network } from './wasi/net';
 import type { Shared } from './wasi/shared';
 import type { Run } from './worker/brush';
 import { OutputLimitError } from './worker/output';
@@ -409,6 +410,10 @@ export interface WasmOptions {
   defaults?: Record<string, string>;
   // The terminal's width: COLUMNS, when its output is the terminal.
   columns?: () => number;
+  // Its sockets' network (the worker's programs'), and until the page
+  // sends something (a connection the page carries).
+  network?: Network;
+  rest?: () => Promise<unknown>;
 }
 
 // A program built for WASI as a process: an instance of `module` with the
@@ -435,6 +440,8 @@ export function wasmProgram(
       sleep: () => {},
       fetch: options.fetch,
       shared: options.shared,
+      network: options.network,
+      rest: options.rest,
       suspending: true,
       pump: () => {
         options.pump?.();

@@ -21,7 +21,7 @@ import {
   fetchBundle,
   type Manifest,
 } from '../wasi/fs';
-import { Network } from '../wasi/net';
+import { Network, type Remote } from '../wasi/net';
 import { sharedClient, type Shared } from '../wasi/shared';
 import { ENV, prepare, programs } from '../setup';
 import { vfs } from '../vfs';
@@ -352,6 +352,32 @@ onmessage = async ({
     // One node, until it halts or is interrupted.
     // extra: a command line's NAME=value assignments, for it alone.
     // stdout: where its output goes, the terminal's by default.
+    // A network's way to the page: its services' ports, other hosts (the
+    // user's tailnet), HTTPS by the gateway, and what it listens on.
+    const remote = (): Remote => ({
+      ports,
+      udpPorts,
+      https,
+      open: (id, port, host) => postMessage({ kind: 'net', op: 'open', id, port, host }),
+      dial: outbound
+        ? (id, address, port) => postMessage({ kind: 'net', op: 'dial', id, port, host: address })
+        : undefined,
+      datagram: (from, address, port, payload) =>
+        postMessage({ kind: 'udp', from, address, port, payload }),
+      bound: (port) => postMessage({ kind: 'udp', from: port, bound: true }),
+      unbound: (port) => postMessage({ kind: 'udp', from: port, closed: true }),
+      send: (id, payload) => postMessage({ kind: 'net', op: 'data', id, payload }),
+      end: (id) => postMessage({ kind: 'net', op: 'end', id }),
+      close: (id) => postMessage({ kind: 'net', op: 'close', id }),
+      listening: (port, on, ephemeral = false) =>
+        postMessage({ kind: 'listening', port, on, ephemeral }),
+    });
+    // The worker's WASI programs' sockets (wasi/sockets.ts): one network
+    // for all of them, for the worker's life, the node's neighbor.
+    const programNetwork = new Network(remote());
+    programNetwork.peers = channel.peers;
+    programNetwork.neighbors = channel.networks;
+    channel.networks.add(programNetwork);
     const run = async (
       argv: string[],
       cwd: string,
@@ -359,26 +385,10 @@ onmessage = async ({
       stdout: (bytes: Uint8Array) => void = (bytes) => say('out', bytes),
     ): Promise<number> => {
       const vars = { ...env, ...extra };
-      const network = new Network({
-        ports,
-        udpPorts,
-        https,
-        open: (id, port, host) => postMessage({ kind: 'net', op: 'open', id, port, host }),
-        dial: outbound
-          ? (id, address, port) => postMessage({ kind: 'net', op: 'dial', id, port, host: address })
-          : undefined,
-        datagram: (from, address, port, payload) =>
-          postMessage({ kind: 'udp', from, address, port, payload }),
-        bound: (port) => postMessage({ kind: 'udp', from: port, bound: true }),
-        unbound: (port) => postMessage({ kind: 'udp', from: port, closed: true }),
-        send: (id, payload) => postMessage({ kind: 'net', op: 'data', id, payload }),
-        end: (id) => postMessage({ kind: 'net', op: 'end', id }),
-        close: (id) => postMessage({ kind: 'net', op: 'close', id }),
-        listening: (port, on, ephemeral = false) =>
-          postMessage({ kind: 'listening', port, on, ephemeral }),
-      });
-      channel.network = network;
+      const network = new Network(remote());
       network.peers = channel.peers;
+      network.neighbors = channel.networks;
+      channel.networks.add(network);
       channel.interrupted = false;
       channel.terminated = false;
       // Ctrl+C is the node's while it runs (its break), not its processes'.
@@ -422,7 +432,7 @@ onmessage = async ({
         channel.interrupted = false;
         channel.terminated = false;
         channel.mode(false);
-        channel.network = null;
+        channel.networks.delete(network);
         for (const port of network.listeners.keys())
           postMessage({ kind: 'listening', port, on: false });
         for (const id of network.endpoints.keys()) postMessage({ kind: 'net', op: 'close', id });
@@ -633,6 +643,8 @@ onmessage = async ({
         // git's pager would be another process; `cat` is none to git.
         defaults: /^git(-|$)/.test(argv0) ? { GIT_PAGER: 'cat', ...GIT_CONFIG } : {},
         columns: () => channel.size[0],
+        network: programNetwork,
+        rest: () => channel.rest(1000).then(() => channel.pump()),
       });
     }, check);
     // A node, as `find` has it, to its end.

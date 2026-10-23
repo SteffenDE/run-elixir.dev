@@ -7,7 +7,10 @@
    imports nothing calls). */
 #include <errno.h>
 #include <fcntl.h>
+#include <arpa/inet.h>
 #include <netdb.h>
+#include <netinet/in.h>
+#include <stdint.h>
 #include <pwd.h>
 #include <grp.h>
 #include <stdio.h>
@@ -285,14 +288,258 @@ int mkstemp(char *template) {
   return -1;
 }
 
-/* No sockets. */
+/* TCP sockets: the host's (the `sockets` imports, app/src/runtime/wasi/
+   sockets.ts), over the project's network: the machine's own address
+   reaches what listens in the project (its nodes, processes and
+   services), another host goes through the page (the user's tailnet).
+   Reading, writing, accept, recv, send and shutdown are wasi-libc's, on
+   WASI's own calls. An address crosses as a record: family (4 or 6),
+   port (host order), 16 bytes. */
+struct wasi_address { uint16_t family, port; uint8_t bytes[16]; };
+#define SOCKETS(name) __attribute__((import_module("sockets"), import_name(#name)))
+SOCKETS(socket) int host_socket(int family, int type, int *fd);
+SOCKETS(connect) int host_connect(int fd, const struct wasi_address *to);
+SOCKETS(bind) int host_bind(int fd, const struct wasi_address *at);
+SOCKETS(listen) int host_listen(int fd, int backlog);
+SOCKETS(local) int host_local(int fd, struct wasi_address *at);
+SOCKETS(peer) int host_peer(int fd, struct wasi_address *at);
+SOCKETS(error) int host_error(int fd, int *error);
+SOCKETS(resolve) int host_resolve(const char *name, size_t length, struct wasi_address *out, int max,
+                                  int *count);
+
+static int to_record(const struct sockaddr *a, socklen_t l, struct wasi_address *r) {
+  memset(r, 0, sizeof *r);
+  if (a && a->sa_family == AF_INET && l >= sizeof(struct sockaddr_in)) {
+    const struct sockaddr_in *in = (const struct sockaddr_in *)a;
+    r->family = 4;
+    r->port = ntohs(in->sin_port);
+    memcpy(r->bytes, &in->sin_addr, 4);
+    return 0;
+  }
+  if (a && a->sa_family == AF_INET6 && l >= sizeof(struct sockaddr_in6)) {
+    const struct sockaddr_in6 *in6 = (const struct sockaddr_in6 *)a;
+    r->family = 6;
+    r->port = ntohs(in6->sin6_port);
+    memcpy(r->bytes, &in6->sin6_addr, 16);
+    return 0;
+  }
+  errno = EAFNOSUPPORT;
+  return -1;
+}
+
+/* Writes the record as a sockaddr into a (of *l bytes), as much as fits;
+   *l becomes its whole size. */
+static void from_record(const struct wasi_address *r, struct sockaddr *a, socklen_t *l) {
+  struct sockaddr_storage out;
+  socklen_t size;
+  memset(&out, 0, sizeof out);
+  if (r->family == 6) {
+    struct sockaddr_in6 *in6 = (struct sockaddr_in6 *)&out;
+    in6->sin6_family = AF_INET6;
+    in6->sin6_port = htons(r->port);
+    memcpy(&in6->sin6_addr, r->bytes, 16);
+    size = sizeof *in6;
+  } else {
+    struct sockaddr_in *in = (struct sockaddr_in *)&out;
+    in->sin_family = AF_INET;
+    in->sin_port = htons(r->port);
+    memcpy(&in->sin_addr, r->bytes, 4);
+    size = sizeof *in;
+  }
+  if (a && l) memcpy(a, &out, *l < size ? *l : size);
+  if (l) *l = size;
+}
+
+int socket(int domain, int type, int protocol) {
+  int nonblocking = type & SOCK_NONBLOCK, fd;
+  type &= ~(SOCK_NONBLOCK | SOCK_CLOEXEC);
+  if (domain != AF_INET && domain != AF_INET6) { errno = EAFNOSUPPORT; return -1; }
+  if (type != SOCK_STREAM) { errno = EPROTONOSUPPORT; return -1; }
+  int error = host_socket(domain == AF_INET6 ? 6 : 4, 1, &fd);
+  if (error) { errno = error; return -1; }
+  if (nonblocking) (void)__wasi_fd_fdstat_set_flags(fd, __WASI_FDFLAGS_NONBLOCK);
+  return fd;
+}
+
+int connect(int s, const struct sockaddr *a, socklen_t l) {
+  struct wasi_address r;
+  if (to_record(a, l, &r)) return -1;
+  return answer(host_connect(s, &r));
+}
+
+int bind(int s, const struct sockaddr *a, socklen_t l) {
+  struct wasi_address r;
+  if (to_record(a, l, &r)) return -1;
+  return answer(host_bind(s, &r));
+}
+
+int listen(int s, int backlog) { return answer(host_listen(s, backlog)); }
+
+int getsockname(int s, struct sockaddr *restrict a, socklen_t *restrict l) {
+  struct wasi_address r;
+  int error = host_local(s, &r);
+  if (error) return answer(error);
+  from_record(&r, a, l);
+  return 0;
+}
+
+int getpeername(int s, struct sockaddr *restrict a, socklen_t *restrict l) {
+  struct wasi_address r;
+  int error = host_peer(s, &r);
+  if (error) return answer(error);
+  from_record(&r, a, l);
+  return 0;
+}
+
+int accept4(int s, struct sockaddr *restrict a, socklen_t *restrict l, int flags) {
+  __wasi_fd_t fd;
+  int error = __wasi_sock_accept(s, 0, &fd);
+  if (error) return answer(error);
+  if (flags & SOCK_NONBLOCK) (void)__wasi_fd_fdstat_set_flags(fd, __WASI_FDFLAGS_NONBLOCK);
+  if (a && l) getpeername(fd, a, l);
+  return fd;
+}
+
+int accept(int s, struct sockaddr *restrict a, socklen_t *restrict l) { return accept4(s, a, l, 0); }
+
+/* SO_ERROR (a nonblocking connect's), SO_TYPE; the rest answer 0. */
+int getsockopt(int s, int level, int name, void *restrict v, socklen_t *restrict l) {
+  int value = 0;
+  if (level == SOL_SOCKET && name == SO_ERROR) {
+    int error = host_error(s, &value);
+    if (error) return answer(error);
+  } else if (level == SOL_SOCKET && name == SO_TYPE)
+    value = SOCK_STREAM;
+  if (v && l && *l >= sizeof value) memcpy(v, &value, sizeof value);
+  if (l) *l = sizeof value;
+  return 0;
+}
+
+/* Options (TCP_NODELAY, SO_REUSEADDR, timeouts) change nothing. */
+int setsockopt(int s, int l, int n, const void *v, socklen_t len) { return 0; }
+
+ssize_t sendto(int s, const void *b, size_t n, int f, const struct sockaddr *a, socklen_t l) {
+  return send(s, b, n, f);
+}
+
+ssize_t recvfrom(int s, void *restrict b, size_t n, int f, struct sockaddr *restrict a,
+                 socklen_t *restrict l) {
+  ssize_t got = recv(s, b, n, f);
+  if (got >= 0 && a && l) getpeername(s, a, l);
+  return got;
+}
+
+/* Names: an address as itself, /etc/hosts, localhost (the host's). */
+int getaddrinfo(const char *restrict node, const char *restrict service,
+                const struct addrinfo *restrict hints, struct addrinfo **restrict res) {
+  struct wasi_address found[8];
+  int count = 0, port = 0;
+  int family = hints ? hints->ai_family : AF_UNSPEC;
+  int flags = hints ? hints->ai_flags : 0;
+  if (hints && hints->ai_socktype && hints->ai_socktype != SOCK_STREAM) return EAI_SOCKTYPE;
+  if (service) {
+    char *end;
+    long number = strtol(service, &end, 10);
+    if (*end || number < 0 || number > 65535) {
+      struct servent *known = getservbyname(service, "tcp");
+      if (!known) return EAI_SERVICE;
+      number = ntohs(known->s_port);
+    }
+    port = (int)number;
+  }
+  if (!node) {
+    /* A server's address (AI_PASSIVE: any), else the loopback. */
+    memset(found, 0, sizeof found);
+    found[0].family = family == AF_INET6 ? 6 : 4;
+    if (!(flags & AI_PASSIVE)) {
+      if (found[0].family == 4) found[0].bytes[0] = 127, found[0].bytes[3] = 1;
+      else found[0].bytes[15] = 1;
+    }
+    count = 1;
+  } else if (host_resolve(node, strlen(node), found, 8, &count))
+    return EAI_NONAME;
+  struct addrinfo *head = NULL, **tail = &head;
+  for (int i = 0; i < count; i++) {
+    if (family == AF_INET && found[i].family != 4) continue;
+    if (family == AF_INET6 && found[i].family != 6) continue;
+    struct addrinfo *info = calloc(1, sizeof *info + sizeof(struct sockaddr_storage));
+    if (!info) { freeaddrinfo(head); return EAI_MEMORY; }
+    found[i].port = (uint16_t)port;
+    socklen_t length = sizeof(struct sockaddr_storage);
+    info->ai_addr = (struct sockaddr *)(info + 1);
+    from_record(&found[i], info->ai_addr, &length);
+    info->ai_addrlen = length;
+    info->ai_family = found[i].family == 6 ? AF_INET6 : AF_INET;
+    info->ai_socktype = SOCK_STREAM;
+    info->ai_protocol = IPPROTO_TCP;
+    if (i == 0 && (flags & AI_CANONNAME) && node) info->ai_canonname = strdup(node);
+    *tail = info;
+    tail = &info->ai_next;
+  }
+  if (!head) return EAI_NONAME;
+  *res = head;
+  return 0;
+}
+
+void freeaddrinfo(struct addrinfo *info) {
+  while (info) {
+    struct addrinfo *next = info->ai_next;
+    free(info->ai_canonname);
+    free(info);
+    info = next;
+  }
+}
+
+const char *gai_strerror(int code) {
+  switch (code) {
+  case EAI_NONAME: return "Name does not resolve";
+  case EAI_SERVICE: return "Unrecognized service";
+  case EAI_SOCKTYPE: return "Unrecognized socket type";
+  case EAI_MEMORY: return "Out of memory";
+  default: return "Unknown error";
+  }
+}
+
+int getnameinfo(const struct sockaddr *restrict a, socklen_t l, char *restrict host, socklen_t hostlen,
+                char *restrict serv, socklen_t servlen, int flags) {
+  struct wasi_address r;
+  if (to_record(a, l, &r)) return EAI_FAMILY;
+  if (host && hostlen && !inet_ntop(r.family == 6 ? AF_INET6 : AF_INET, r.bytes, host, hostlen))
+    return EAI_OVERFLOW;
+  if (serv && servlen && snprintf(serv, servlen, "%u", r.port) >= (int)servlen) return EAI_OVERFLOW;
+  return 0;
+}
+
 int h_errno;
-const char *hstrerror(int e) { return "no network on WASI"; }
-struct hostent *gethostbyname(const char *n) { h_errno = 1; return NULL; }
-struct servent *getservbyname(const char *n, const char *p) { return NULL; }
-int socket(int d, int t, int p) NOSYS(-1)
-int connect(int s, const struct sockaddr *a, socklen_t l) NOSYS(-1)
-int setsockopt(int s, int l, int n, const void *v, socklen_t len) NOSYS(-1)
+const char *hstrerror(int e) { return e ? "Unknown host" : "No error"; }
+struct hostent *gethostbyname(const char *name) {
+  static struct hostent entry;
+  static char *names[1], *list[2], canonical[256];
+  static struct in_addr address;
+  struct addrinfo hints = {.ai_family = AF_INET, .ai_socktype = SOCK_STREAM}, *found;
+  if (getaddrinfo(name, NULL, &hints, &found)) { h_errno = HOST_NOT_FOUND; return NULL; }
+  address = ((struct sockaddr_in *)found->ai_addr)->sin_addr;
+  freeaddrinfo(found);
+  snprintf(canonical, sizeof canonical, "%s", name);
+  list[0] = (char *)&address;
+  list[1] = NULL;
+  names[0] = NULL;
+  entry = (struct hostent){canonical, names, AF_INET, 4, list};
+  return &entry;
+}
+struct servent *getservbyname(const char *n, const char *p) {
+  static struct servent entry;
+  static char *aliases[1];
+  static const struct { const char *name; int port; } known[] = {
+    {"http", 80}, {"https", 443}, {"ftp", 21}, {"ssh", 22}, {"smtp", 25}, {"imap", 143},
+    {"postgresql", 5432}, {"mysql", 3306}, {"redis", 6379}, {"git", 9418}};
+  for (size_t i = 0; i < sizeof known / sizeof *known; i++)
+    if (!strcmp(n, known[i].name)) {
+      entry = (struct servent){(char *)known[i].name, aliases, htons(known[i].port), (char *)"tcp"};
+      return &entry;
+    }
+  return NULL;
+}
 
 /* No modes: chmod succeeds and changes nothing (wasi-libc's fails). */
 #undef chmod

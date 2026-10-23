@@ -5,37 +5,48 @@ export type I32 = number;
 export type I64 = bigint;
 // An import as the instance calls it.
 export type Syscall = (...args: (number | bigint)[]) => number;
-export type Imports = { wasi_snapshot_preview1: Record<string, Syscall> };
+export type Imports = {
+  wasi_snapshot_preview1: Record<string, Syscall>;
+  // The playground's own sockets (sockets.ts), for a program run under JSPI.
+  sockets?: WebAssembly.ModuleImports;
+};
 
 export const E = {
   SUCCESS: 0,
   ACCES: 2,
   ADDRINUSE: 3,
+  AFNOSUPPORT: 5,
   AGAIN: 6,
-  CONNREFUSED: 14,
   BADF: 8,
   CHILD: 12,
+  CONNABORTED: 13,
+  CONNREFUSED: 14,
   EXIST: 20,
+  INPROGRESS: 26,
   INVAL: 28,
   IO: 29,
+  ISCONN: 30,
   ISDIR: 31,
   LOOP: 32,
   NOENT: 44,
   NOSYS: 52,
+  NOTCONN: 53,
   NOTDIR: 54,
   NOTEMPTY: 55,
+  NOTSOCK: 57,
   NOTSUP: 58,
   PERM: 63,
   PIPE: 64,
+  PROTONOSUPPORT: 66,
   SPIPE: 70,
   SRCH: 71,
   XDEV: 75,
 };
-export const FILETYPE = { CHAR: 2, DIR: 3, REG: 4, SYMLINK: 7 };
+export const FILETYPE = { CHAR: 2, DIR: 3, REG: 4, SOCKET_STREAM: 6, SYMLINK: 7 };
 // path_open's and path_filestat_get's dirflags: follow a last symbolic link.
 export const LOOKUP_SYMLINKS = 1;
 export const OFLAGS = { CREAT: 1, DIRECTORY: 2, EXCL: 4, TRUNC: 8 };
-export const FDFLAGS = { APPEND: 1 };
+export const FDFLAGS = { APPEND: 1, NONBLOCK: 4 };
 
 // The calls of WASI preview 1 this shim has, as the instance makes them.
 export interface Preview1 {
@@ -107,6 +118,8 @@ export interface Preview1 {
   path_symlink(targetPtr: I32, targetLen: I32, fd: I32, pathPtr: I32, pathLen: I32): number;
   path_readlink(fd: I32, pathPtr: I32, pathLen: I32, buf: I32, bufLen: I32, usedPtr: I32): number;
   sock_accept(fd: I32, flags: I32, fdPtr: I32): number;
+  sock_recv(fd: I32, iovs: I32, count: I32, flags: I32, readPtr: I32, flagsPtr: I32): number;
+  sock_send(fd: I32, iovs: I32, count: I32, flags: I32, writtenPtr: I32): number;
   sock_shutdown(fd: I32, how: I32): number;
 }
 export type Local = Omit<Preview1, 'fd_pread' | 'fd_pwrite' | 'fd_tell'>;

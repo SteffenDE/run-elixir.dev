@@ -63,6 +63,15 @@ runs on any WASI host.
   do nothing. **Permissions** (`set_permissions`): succeed and do nothing,
   as the playground's files keep no modes.
 
+- **TCP** (`sys/net/connection/wasip1.rs`): `TcpStream::connect`,
+  `TcpListener::bind` and `accept` (with the peer's address),
+  `local_addr` and `peer_addr`, `peek`, `take_error`, and `ToSocketAddrs`
+  by the host's names (an address, `/etc/hosts`, `localhost`), over the
+  `sockets` imports ([runtime.md](runtime.md#sockets-for-wasi-programs-socketsts));
+  reading, writing and shutdown were already WASI's own calls. Options
+  (`nodelay`, timeouts, linger, TTL) are accepted and change nothing.
+  UDP stays unsupported.
+
 ## Running one
 
 The shell runs a WASI program from the project's files by its path, as an
@@ -75,7 +84,10 @@ program on `PATH` (`~/bin`) runs by name.
 `tools/rust-wasi/test/` (`std-check`) checks each of the above in a line
 (`ok NAME` or `FAILED NAME: why`); `app/test/e2e/rust.spec.ts` writes it
 into a project and runs it (skipped without
-`target/rust-wasi/std-check.wasm`). Chromium, Firefox and WebKit.
+`target/rust-wasi/std-check.wasm`). `std-check get PORT` and `serve
+PORT` are a client and a server, which `wasi-sockets.spec.ts` points at
+a Node.js server, a C program's and Elixir's `:httpc`. Chromium,
+Firefox and WebKit.
 
 ## Not done
 
@@ -84,8 +96,11 @@ into a project and runs it (skipped without
   `[patch.crates-io]` set the toolchain gives every build, and a small
   `playground-http` crate over `playground-fetch`, would take them out
   of the programs' patches.
-- **Sockets:** wasip1's std has none. The node's network (`wasi/net.ts`)
-  could be the host's for programs too.
+- **UDP and DNS:** `UdpSocket` is still unsupported, and names other
+  than the host's (an address, `/etc/hosts`, `localhost`) do not
+  resolve.
+- **async runtimes:** mio and tokio's networking on `wasm32-wasip1`
+  (`poll_oneoff` knows sockets now), and reqwest's native backend.
 - **Building in the playground:** `cargo` itself does not run there.
 - **Signals, `getpid`, process groups:** no host calls.
 - **The patch against a newer nightly:** each bump of `NIGHTLY` rebases

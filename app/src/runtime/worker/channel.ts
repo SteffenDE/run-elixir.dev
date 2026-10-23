@@ -51,7 +51,10 @@ export class Channel {
   declare control: Int32Array;
   declare ring: Uint8Array;
   declare input: Uint8Array[];
-  declare network: Network | null;
+  // The worker's networks: its node's while one runs, and its WASI
+  // programs' (sockets.ts), each other's neighbors; the page's frames go to
+  // the one with the listener, connection or UDP port they name.
+  declare networks: Set<Network>;
   declare interrupted: boolean;
   // The page stops what runs at once (TERMINATE).
   declare terminated: boolean;
@@ -77,7 +80,7 @@ export class Channel {
     this.control = new Int32Array(shared, 0, 2);
     this.ring = new Uint8Array(shared, 8, RING);
     this.input = [];
-    this.network = null;
+    this.networks = new Set();
     this.interrupted = false;
     this.terminated = false;
     // The terminal's size (RESIZE frames) and whether the node set it to
@@ -107,7 +110,8 @@ export class Channel {
       const length = header.getUint32(5, true);
       const payload = this.bytes(read + 9, length);
       read += 9 + length;
-      const net = this.network;
+      const nets = [...this.networks];
+      const net = nets.find((one) => one.endpoints.has(id)) ?? null;
       if (kind === FRAME.INPUT) {
         // Ctrl+D on an empty line (the line discipline's end of input) is
         // a page program's (or a tool's) to read as the end, a key when
@@ -123,14 +127,16 @@ export class Channel {
         const view = new DataView(payload.buffer);
         this.size = [view.getUint16(0, true), view.getUint16(2, true)];
       } else if (kind === FRAME.OPEN) {
-        if (!net || !net.accepted(id, (payload[0] << 8) | payload[1])) {
+        const port = (payload[0] << 8) | payload[1];
+        const listening = nets.find((one) => one.listeners.has(port));
+        if (!listening || !listening.accepted(id, port)) {
           postMessage({ kind: 'net', op: 'refused', id });
         }
       } else if (kind === FRAME.PEERS) {
         this.peers = new Set();
         for (let at = 0; at + 1 < payload.length; at += 2)
           this.peers.add((payload[at] << 8) | payload[at + 1]);
-        if (net) net.peers = this.peers;
+        for (const one of nets) one.peers = this.peers;
       } else if (kind === FRAME.OUTPUT) this.processes.get(id)?.write(payload);
       else if (kind === FRAME.TAKEN) {
         const process = this.processes.get(id);
@@ -160,7 +166,9 @@ export class Channel {
         const view = new DataView(payload.buffer);
         const port = view.getUint16(0);
         const address = decodeAddress(payload.subarray(3, 3 + (payload[2] === 6 ? 16 : 4)));
-        net?.datagram(id, address, port, payload.subarray(payload[2] === 6 ? 19 : 7));
+        nets
+          .find((one) => one.udp.has(id))
+          ?.datagram(id, address, port, payload.subarray(payload[2] === 6 ? 19 : 7));
       } else if (kind === FRAME.DATA) net?.data(id, payload);
       else if (kind === FRAME.END || kind === FRAME.CLOSE) net?.ended(id);
     }

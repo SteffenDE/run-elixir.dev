@@ -6,10 +6,10 @@ Subject: [PATCH] brush-core: on WASI a job's pid is the process its task
 
 ---
  brush-core/src/expansion.rs           |  2 +-
- brush-core/src/interp.rs              | 18 +++++++++++++++---
+ brush-core/src/interp.rs              | 29 +++++++++++++++++++++++++----
  brush-core/src/jobs.rs                |  8 +++++++-
  brush-core/src/sys/wasm/playground.rs |  7 +++++++
- 4 files changed, 30 insertions(+), 5 deletions(-)
+ 4 files changed, 40 insertions(+), 6 deletions(-)
 
 diff --git a/brush-core/src/expansion.rs b/brush-core/src/expansion.rs
 index abcd2d8..1de5bc3 100644
@@ -25,10 +25,10 @@ index abcd2d8..1de5bc3 100644
                      return Expansion::from(pid.to_string());
                  }
 diff --git a/brush-core/src/interp.rs b/brush-core/src/interp.rs
-index 20b3941..e9ea91e 100644
+index 20b3941..ab1d496 100644
 --- a/brush-core/src/interp.rs
 +++ b/brush-core/src/interp.rs
-@@ -248,12 +248,24 @@ impl Execute for ast::CompoundList {
+@@ -248,12 +248,33 @@ impl Execute for ast::CompoundList {
              let run_async = matches!(sep, ast::SeparatorOperator::Async);
  
              if run_async {
@@ -36,16 +36,26 @@ index 20b3941..e9ea91e 100644
 +                crate::sys::platform::playground::LAST_SPAWNED.with(|last| last.set(None));
                  let job = spawn_async_ao_list_in_task(ao_list, shell, params);
 -                let job_formatted = job.to_pid_style_string();
+-
+-                // WASI: one thread; the job starts once this yields.
 +                #[cfg_attr(target_os = "wasi", allow(unused_mut))]
 +                let mut job_formatted = job.to_pid_style_string();
- 
--                // WASI: one thread; the job starts once this yields.
-+                // WASI: one thread; the job starts once this yields. What it
-+                // started first is its pid ($!, kill), as a process group's.
++
++                // WASI: one thread; the job starts once this yields, as
++                // often as it takes it to start a process (finding one by
++                // path takes more than one poll), a bounded number of times
++                // (a job of built-ins starts none): the shell then waits on
++                // the terminal, which holds the thread. What it started
++                // first is its pid ($!, kill), as a process group's.
                  #[cfg(target_os = "wasi")]
 -                tokio::task::yield_now().await;
 +                {
-+                    tokio::task::yield_now().await;
++                    for _ in 0..256 {
++                        tokio::task::yield_now().await;
++                        if crate::sys::platform::playground::LAST_SPAWNED.with(|last| last.get()).is_some() {
++                            break;
++                        }
++                    }
 +                    if let Some(pid) = crate::sys::platform::playground::LAST_SPAWNED.with(|last| last.take())
 +                        && let Some(job) = shell.jobs_mut().current_job_mut()
 +                    {
@@ -109,4 +119,3 @@ index 0f414da..2532af1 100644
  }
 -- 
 2.47.3
-

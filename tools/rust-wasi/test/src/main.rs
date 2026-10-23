@@ -1,8 +1,14 @@
 //! What the playground's std gives a WASI program, each check a line:
 //! `ok NAME` or `FAILED NAME: why` (app/test/e2e/rust.spec.ts runs it).
+//!
+//!     std-check            processes, files, and TCP of its own
+//!     std-check get PORT   GET / from localhost:PORT: its status line, body
+//!     std-check serve PORT answers requests on PORT until it is stopped
+//!                          (app/test/e2e/wasi-sockets.spec.ts)
 
 use std::fs::{self, File};
 use std::io::{Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs};
 use std::process::{Command, Stdio};
 
 fn check(name: &str, result: Result<(), String>) {
@@ -12,7 +18,82 @@ fn check(name: &str, result: Result<(), String>) {
     }
 }
 
+fn get(port: &str) {
+    let mut stream = match TcpStream::connect(format!("localhost:{port}")) {
+        Ok(stream) => stream,
+        Err(e) => return println!("FAILED get: {e}"),
+    };
+    stream.write_all(b"GET / HTTP/1.0\r\nHost: localhost\r\n\r\n").unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    let (head, body) = response.split_once("\r\n\r\n").unwrap_or((&response, ""));
+    println!("status {}", head.lines().next().unwrap_or(""));
+    println!("body {body}");
+}
+
+fn serve(port: &str) {
+    let listener = TcpListener::bind(format!("[::]:{port}")).expect("bind");
+    println!("listening {}", listener.local_addr().unwrap().port());
+    // Quietly (a shell's background job), until it is stopped.
+    for stream in listener.incoming() {
+        let Ok(mut stream) = stream else { continue };
+        let mut request = Vec::new();
+        let mut buf = [0u8; 4096];
+        while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+            match stream.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => request.extend_from_slice(&buf[..n]),
+            }
+        }
+        let _ = stream.write_all(
+            b"HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 15\r\n\r\nhello from Rust",
+        );
+    }
+}
+
+fn tcp() {
+    check("tcp listener and connection", (|| {
+        let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("bind: {e}"))?;
+        let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+        let mut client = TcpStream::connect(("localhost", port)).map_err(|e| format!("connect: {e}"))?;
+        let (mut server, peer) = listener.accept().map_err(|e| format!("accept: {e}"))?;
+        if !peer.ip().is_loopback() {
+            return Err(format!("peer {peer}"));
+        }
+        client.write_all(b"ping").map_err(|e| e.to_string())?;
+        let mut buf = [0u8; 4];
+        server.read_exact(&mut buf).map_err(|e| e.to_string())?;
+        server.write_all(b"pong").map_err(|e| e.to_string())?;
+        client.read_exact(&mut buf).map_err(|e| e.to_string())?;
+        if &buf != b"pong" {
+            return Err(format!("{buf:?}"));
+        }
+        client.shutdown(Shutdown::Write).map_err(|e| e.to_string())?;
+        let mut rest = Vec::new();
+        server.read_to_end(&mut rest).map_err(|e| e.to_string())?;
+        rest.is_empty().then_some(()).ok_or(format!("{rest:?}"))
+    })());
+    check("tcp refused", (|| match TcpStream::connect("127.0.0.1:1") {
+        Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => Ok(()),
+        other => Err(format!("{other:?}")),
+    })());
+    check("lookup", (|| {
+        let found: Vec<_> = ("localhost", 80).to_socket_addrs().map_err(|e| e.to_string())?.collect();
+        let unknown = "no-such-host.invalid:80".to_socket_addrs().is_err();
+        (found.iter().any(|a| a.ip().is_loopback() && a.port() == 80) && unknown)
+            .then_some(())
+            .ok_or(format!("{found:?} {unknown}"))
+    })());
+}
+
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    match args.get(1).map(String::as_str) {
+        Some("get") => return get(&args[2]),
+        Some("serve") => return serve(&args[2]),
+        _ => {}
+    }
+    tcp();
     check("starts in PWD", (|| {
         let here = std::env::current_dir().map_err(|e| e.to_string())?;
         let pwd = std::env::var("PWD").map_err(|e| e.to_string())?;

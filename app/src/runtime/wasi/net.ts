@@ -131,6 +131,12 @@ export function local(address: string): boolean {
 // ENETUNREACH: no way to another host.
 const UNREACHABLE = -40;
 
+// Connection ids this worker makes: even (the page's are odd), one
+// sequence for all its networks (a node's, its WASI programs'), so the
+// page's frames find theirs by id alone.
+let nextId = 0;
+const newId = () => (nextId += 2);
+
 // A connection waiting on a listener: its id and the peer's address.
 export interface Waiting {
   id: number;
@@ -143,22 +149,33 @@ export class Network {
   declare listeners: Map<number, Waiting[]>;
   declare waiting: Map<number, Endpoint>;
   declare endpoints: Map<number, Endpoint>;
-  declare next: number;
   // Told when a connection waits on the listener on a port (as notify).
   declare onqueue?: Map<number, () => void>;
   // Ports the project's other nodes listen on: a connection there goes
   // to the page, which takes it to that node.
   declare peers: Set<number>;
   declare udp: Map<number, UdpPort>;
+  // The worker's other networks (its node's and its programs'), whose
+  // listeners are as much the machine's as this one's: a connection to
+  // one goes there, not to the page.
+  declare neighbors: Set<Network> | null;
 
   constructor(remote: Remote = { ports: [], open() {}, send() {}, end() {}, close() {} }) {
     this.remote = remote;
     this.listeners = new Map(); // port -> [{ id, ip, port }]
     this.waiting = new Map(); // id -> Endpoint, until accepted
     this.endpoints = new Map(); // id -> Endpoint, for the page's
-    this.next = 2;
     this.peers = new Set();
     this.udp = new Map();
+    this.neighbors = null;
+  }
+  // Whether `port` is listened on here or by a neighbor.
+  taken(port: number): boolean {
+    return (
+      this.listeners.has(port) ||
+      this.peers.has(port) ||
+      [...(this.neighbors ?? [])].some((other) => other !== this && other.listeners.has(port))
+    );
   }
   // A listener's queue, on `port` or (0) a free one: { queue, port }.
   // listening(port, true, ephemeral): ephemeral when the port was given,
@@ -168,7 +185,7 @@ export class Network {
     // A port another node of the project holds is taken, as a machine's
     // ports are (Mix's pub/sub takes a listen there for its subscriber
     // being gone).
-    const taken = (p: number) => this.listeners.has(p) || this.peers.has(p);
+    const taken = (p: number) => this.taken(p);
     if (ephemeral)
       do port = nextEphemeral();
       while (taken(port));
@@ -197,11 +214,14 @@ export class Network {
     this.onqueue?.get(port)?.();
     return true;
   }
-  // The node connects: to itself, or to the page.
+  // The node connects: to itself, a neighbor, or the page.
   connect(port: number): Endpoint | null {
-    const queue = this.listeners.get(port);
-    if (queue) {
-      const id = (this.next += 2);
+    const here = this.listeners.has(port)
+      ? this
+      : [...(this.neighbors ?? [])].find((other) => other.listeners.has(port));
+    const queue = here?.listeners.get(port);
+    if (here && queue) {
+      const id = newId();
       let mine: Endpoint;
       const theirs = new Endpoint({
         send: (bytes) => mine.receive(bytes),
@@ -213,13 +233,13 @@ export class Network {
         end: () => theirs.finish(),
         close: () => theirs.finish(),
       });
-      this.waiting.set(id, theirs);
+      here.waiting.set(id, theirs);
       queue.push({ id, ip: '127.0.0.1', port: nextEphemeral() });
-      this.onqueue?.get(port)?.();
+      here.onqueue?.get(port)?.();
       return mine;
     }
     if (!this.remote.ports.includes(port) && !this.peers.has(port)) return null;
-    const id = (this.next += 2);
+    const id = newId();
     const r = this.remote;
     const endpoint = new Endpoint({
       send: (bytes) => r.send(id, bytes),
@@ -237,7 +257,7 @@ export class Network {
   // to the page, if it offers it (remote.https).
   https(host: string, port: number): Endpoint | null {
     if (!this.remote.https) return null;
-    const id = (this.next += 2);
+    const id = newId();
     const r = this.remote;
     const endpoint = new Endpoint({
       send: (bytes) => r.send(id, bytes),
@@ -255,7 +275,7 @@ export class Network {
   // through the page, which dials it (remote.dial) and says how it went
   // (connected); unreachable without it.
   dial(address: string, port: number): Endpoint {
-    const id = (this.next += 2);
+    const id = newId();
     const r = this.remote;
     const endpoint = new Endpoint({
       send: (bytes) => r.send(id, bytes),

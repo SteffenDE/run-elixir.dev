@@ -52,7 +52,17 @@ of `tools/` (`build.py`, `patches/`, `config.site`), beside
   `tzset` (UTC: WASI has no zone tables); signal sets of 64 and masks
   kept, not applied (wasi-libc's `sigset_t` is a one-byte placeholder);
   and `program_invocation_name` from `argv[0]`, which wasi-libc has and
-  never sets (gnulib's `error()` printed `(null):`). A tool links only
+  never sets (gnulib's `error()` printed `(null):`). TCP sockets:
+  `socket`, `connect`, `bind`, `listen`, `accept`, `getsockname`,
+  `getpeername`, `getsockopt` (`SO_ERROR`), `setsockopt` (accepted, no
+  effect), `getaddrinfo`, `getnameinfo`, `gethostbyname` and
+  `getservbyname` over the host's `sockets` imports
+  ([runtime.md](runtime.md#sockets-for-wasi-programs-socketsts));
+  `read`, `write`, `recv`, `send`, `shutdown` and `poll` are wasi-libc's.
+  `include/sys/socket.h` adds what wasi-libc's leaves out for preview 1
+  (the prototypes, `SO_ERROR`, …), `include/netdb.h` the names.
+  `tools/wasi-compat/test.py` builds `test/socket-check.c`, which
+  `wasi-sockets.spec.ts` runs. A tool links only
   what it calls: wasm-ld drops the rest, and the imports with it
   (sed.wasm imports `pipe`, `spawn` and `wait`; grep.wasm `dup2`).
   `stubs.c` is built the same for every tool, with `wasi-compat.h` forced

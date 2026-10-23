@@ -15,6 +15,7 @@ import { E, FILETYPE, type Imports, type Local, type Syscall } from './abi';
 import { descriptors, type Descriptor } from './descriptors';
 import { Dir, fileType, lookup, now, type Fetch, type Found } from './fs';
 import { Network } from './net';
+import { socketCalls } from './sockets';
 import { CAPACITY } from './pipe';
 import { positioned } from './positioned';
 import type { Programs, Terminal } from './process';
@@ -56,6 +57,9 @@ export interface WasiOptions {
   terminal?: Terminal | null;
   network?: Network;
   pump?: () => void;
+  // Until the page sends something (the worker's channel's rest): what a
+  // socket on a connection the page carries waits for too.
+  rest?: () => Promise<unknown>;
   fetch: Fetch;
   programs?: Programs;
   onchange?: (path: string) => void;
@@ -73,6 +77,7 @@ export class WASI {
   declare tty: boolean;
   declare network: Network;
   declare pump: () => void;
+  declare rest: () => Promise<unknown>;
   declare args: string[];
   declare env: string[];
   declare root: Dir;
@@ -134,6 +139,7 @@ export class WASI {
     terminal = null,
     network = new Network(),
     pump = () => {},
+    rest = () => new Promise(() => {}),
     fetch,
     programs = {},
     onchange = () => {},
@@ -156,6 +162,7 @@ export class WASI {
     this.tty = tty;
     this.network = network;
     this.pump = pump;
+    this.rest = rest;
     this.args = args;
     this.env = Object.entries(env).map(([k, v]) => `${k}=${v}`);
     this.root = root;
@@ -181,7 +188,9 @@ export class WASI {
       fd_close: (fd: number) => this.close(fd),
       fd_renumber: (from: number, to: number) => this.renumber(from, to),
     });
-    this.imports = { wasi_snapshot_preview1: suspending ? this.suspend(calls) : calls };
+    this.imports = suspending
+      ? { wasi_snapshot_preview1: this.suspend(calls), sockets: socketCalls(this) }
+      : { wasi_snapshot_preview1: calls };
   }
 
   // A call that would wait: under JSPI, the instance waits for `changed`
@@ -220,7 +229,7 @@ export class WASI {
       }
       return result;
     };
-    for (const name of ['fd_read', 'fd_write']) {
+    for (const name of ['fd_read', 'fd_write', 'sock_accept', 'sock_recv', 'sock_send']) {
       const call = calls[name];
       out[name] = new WebAssembly.Suspending((...args: (number | bigint)[]) => {
         const result = call(...args);
@@ -254,6 +263,8 @@ export class WASI {
       const time = now();
       const ready = subscriptions.filter(({ tag, fd, at }) => {
         if (tag === 0) return time >= at;
+        const socket = this.fds.get(fd)?.socket;
+        if (socket) return tag === 1 ? socket.readable() : socket.writable();
         const pipe = this.fds.get(fd)?.pipe;
         if (!pipe) return true;
         return tag === 1 ? pipe.size > 0 || !pipe.writers : pipe.size < CAPACITY || !pipe.readers;
@@ -266,20 +277,25 @@ export class WASI {
           v.setUint16(out + 8, tag && !this.fds.has(fd) ? E.BADF : 0, true);
           v.setUint8(out + 10, tag);
           const pipe = this.fds.get(fd)?.pipe;
+          const socket = this.fds.get(fd)?.socket;
+          const inbox = socket?.endpoint?.inbox.reduce((n, part) => n + part.length, 0) ?? 0;
           v.setBigUint64(
             out + 16,
-            BigInt(pipe ? (tag === 1 ? pipe.size : CAPACITY - pipe.size) : 0),
+            BigInt(pipe ? (tag === 1 ? pipe.size : CAPACITY - pipe.size) : socket ? inbox : 0),
             true,
           );
-          const hangup = pipe && (tag === 1 ? !pipe.writers : !pipe.readers);
+          const hangup =
+            (pipe && (tag === 1 ? !pipe.writers : !pipe.readers)) ||
+            (socket && tag === 1 && !!socket.endpoint?.eof);
           v.setUint16(out + 24, hangup ? 1 : 0, true);
         });
         v.setUint32(eventsPtr, ready.length, true);
         return E.SUCCESS;
       }
       const waits: Promise<unknown>[] = subscriptions
-        .map(({ fd }) => this.fds.get(fd)?.pipe?.changed())
+        .map(({ fd }) => this.fds.get(fd)?.pipe?.changed() ?? this.fds.get(fd)?.socket?.changed())
         .filter((wait) => wait !== undefined);
+      if (subscriptions.some(({ fd }) => this.fds.get(fd)?.socket)) waits.push(this.rest());
       const soonest = subscriptions.reduce(
         (soon, { tag, at }) => (tag === 0 && (soon === null || at < soon) ? at : soon),
         null as bigint | null,

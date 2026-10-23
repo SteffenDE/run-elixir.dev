@@ -35,6 +35,9 @@ test("a Rust program's std starts processes, pipes their streams and waits for t
     'working directory and environment',
     'no such program',
     'temp_dir, permissions and locks',
+    'tcp listener and connection',
+    'tcp refused',
+    'lookup',
   ])
     expect(out).toContain(`ok ${name}`);
 });

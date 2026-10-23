@@ -28,11 +28,6 @@ _Noreturn void wasi_async_exit(int code);
 #include <signal.h>
 #define ITIMER_REAL 0
 
-/* Sockets: none (git://, ssh go through the host or not at all). */
+/* Sockets: the host's TCP (stubs.c; sys/socket.h and netdb.h here). */
 #include <sys/socket.h>
-#define SO_KEEPALIVE 9
-struct servent { char *s_name; char **s_aliases; int s_port; char *s_proto; };
-struct servent *getservbyname(const char *, const char *);
-int socket(int, int, int);
-int connect(int, const struct sockaddr *, socklen_t);
-int setsockopt(int, int, int, const void *, socklen_t);
+#include <netdb.h>

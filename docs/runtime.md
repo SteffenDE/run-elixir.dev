@@ -130,6 +130,46 @@ Names: the hosts file (`localhost`), then, when the page serves DNS
 reads again before each query; `setup.ts`), answered by the page
 (`dns.ts`).
 
+A worker has more than one network: its node's while one runs, and its
+WASI programs' (below), for the worker's life. They are each other's
+`neighbors` (`Channel.networks`): a connect to a port one of them listens
+on is a connection inside the worker, not through the page, which counts
+both as the worker's ports. Connection ids are one sequence for all of
+them, so the page's frames find their network by id (a listener's by
+port, a UDP port's by port).
+
+### Sockets for WASI programs (`sockets.ts`)
+
+A program built for WASI and run as a process of the worker
+([below](#processes-processests)) gets TCP over the worker's programs'
+`Network`, as a node's sockets are: the `sockets` imports for what
+preview 1 lacks, and preview 1's own calls on the socket's descriptor
+for the rest. C programs reach them through wasi-compat's `socket()`,
+`connect()`, `bind()`, `getaddrinfo()` … ([tools.md](tools.md)), Rust
+programs through the playground's std (`TcpStream`, `TcpListener`,
+`ToSocketAddrs`: [rust.md](rust.md)). An address crosses as a record of
+20 bytes: family (4 or 6), port, 16 bytes.
+
+| Import | What it does |
+| --- | --- |
+| `socket(family, type, fd)` | A stream socket (type 1). |
+| `connect(fd, address)` | To the machine's own address: a listener of a program's, the worker's node, the project's other nodes and Node.js processes (`peers`), the page's services (Postgres, epmd, DNS); else ECONNREFUSED. To another host through the page (`remote.dial`: the user's tailnet), waiting until it is open; nonblocking, EINPROGRESS and then `error`. |
+| `bind(fd, address)`, `listen(fd, backlog)` | Listens on the port (0: an ephemeral one) at bind; the page hears of it (`listening`), so the preview and the project's processes reach it. |
+| `local(fd, address)`, `peer(fd, address)` | getsockname, getpeername. |
+| `error(fd, errno)` | SO_ERROR. |
+| `resolve(name, length, addresses, max, count)` | An address as itself, names from `/etc/hosts`, `localhost` and `*.localhost`; ENOENT for any other (no DNS yet). |
+
+`fd_read`, `fd_write`, `sock_recv` (`MSG_PEEK`), `sock_send`,
+`sock_accept` and `sock_shutdown` (`SHUT_WR` ends what it sends) answer
+from the socket; `fd_fdstat_set_flags` takes `O_NONBLOCK` and
+`fd_fdstat_get` says `SOCKET_STREAM`; `poll_oneoff` knows a socket's
+readiness (data, its end, a connection waiting, a connect done). A call
+with nothing to answer yet suspends the program (JSPI) until the socket
+changes or the page sends a frame (`rest`, which then takes it in); a
+nonblocking socket gets EAGAIN. A program a node starts (`System.cmd`) is a
+process of the same table, with the same network. Not yet: UDP, and DNS
+for other names.
+
 ### Programs (`process.ts`)
 
 A port's program (`open_port`'s `{spawn, Command}`, `System.cmd`) runs
@@ -215,8 +255,11 @@ worker's processes run meanwhile.
   `worker/index.ts` names what runs: a node command (or an escript), a
   page program, a program built for WASI (coreutils' tools, `rg`, `git`).
 - **Waiting:** brush's own flow waits for a command suspended in the
-  host's `wait`. A job (`&`, a tokio task of brush's) waits 10 ms at a time
-  and yields, so brush reads the next line meanwhile, and its line editor's
+  host's `wait`. A job (`&`, a tokio task of brush's) starts before the
+  prompt: brush yields until it has started its first process (at most
+  256 times; patch 0012), as finding a program by path takes more than
+  one poll and waiting on the terminal holds the worker. It then waits
+  10 ms at a time and yields, so brush reads the next line meanwhile, and its line editor's
   `crossterm.read` waits without holding the worker (`Channel.rest`). The
   runtime looks at brush's own flow after every task (`event_interval(1)`):
   on WASI, std's thread parking does nothing.
