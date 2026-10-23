@@ -1,7 +1,7 @@
 ---
 kind: design
 status: experiment
-last_updated: 2026-10-22
+last_updated: 2026-10-23
 ---
 
 # Gleam in the playground
@@ -22,10 +22,10 @@ Gleam's release, with `patches/0001-wasi.patch`, is built with the
 playground's Rust toolchain ([rust.md](rust.md): `cargo +playground build
 --release -p gleam -Zbuild-std=std,panic_abort --target wasm32-wasip1`),
 whose std starts processes, finds a temporary directory and starts in
-`PWD`. ring, which the `hexpm` crate uses to check the
-registry's signature, has C code, so the build uses wasi-sdk 33's clang
-(`CC_wasm32_wasip1`, with its sysroot), copied once out of nif/build.py's
-image into `target/gleam/wasi-sdk`. The result is
+`PWD`, with its patched crates (tar) and wasi-sdk's clang for ring's C
+(the `hexpm` crate checks the registry's signature with it). The build is
+not `--locked`: the crates' patches change Gleam's lock, though no
+version in it. The result is
 `target/gleam/gleam.wasm`, 15.6 MB (4.2 MB gzipped). The site serves it
 beside the BEAM (`r/RID/gleam.wasm`) as `PROGRAMS.gleam`
 (`coreutils.ts`), and a worker fetches and compiles it the first time
@@ -36,19 +36,19 @@ beside the BEAM (`r/RID/gleam.wasm`) as `PROGRAMS.gleam`
 Everything is behind `cfg(target_os = "wasi")`, so a native build is
 Gleam's own.
 
-Processes, the temporary directory and the working directory need no
-patch: the toolchain's std has them ([rust.md](rust.md)). Compiling
+Processes, the temporary directory, the working directory and unpacking
+package tarballs need no patch: the toolchain's std and crates have them
+([rust.md](rust.md)). Compiling
 Erlang is Gleam's own: one `escript` for the build, a request per package
 on its standard input, which a node reads as it comes
 ([runtime.md](runtime.md#processes-processests)).
 
-- **HTTP** (`compiler-cli/src/wasi_http.rs`): reqwest has no WASI. Each
-  request is a `playground-fetch METHOD URL` process: Gleam writes the
-  headers, an empty line and the body, and reads the status, headers, an
-  empty line and the body back.
-- **Package tarballs:** tar's `wasm32` code fails whenever it sets
-  permissions. In WASI, Gleam writes the directories and regular files
-  itself (no absolute paths, no `..`).
+- **HTTP** (`compiler-cli/src/wasi_http.rs`): reqwest builds for WASI
+  with the toolchain's crates, but its sockets reach only the project and
+  the tailnet, not hex.pm. Each request is a `playground-fetch METHOD URL`
+  process (the page's `fetch()`): Gleam writes the headers, an empty line
+  and the body, and reads the status, headers, an empty line and the body
+  back.
 - **Smaller things:** the global cache in
   `$XDG_CACHE_HOME` or `$HOME/.cache` (`dirs_next` has none in WASI);
   Tokio on one thread (`rt` alone); no file locks (one build at a time);
@@ -97,5 +97,9 @@ and `gleam format`.
   answer.
 - **Git dependencies:** these run `git` through `std::process`, which
   should work (git.wasm). Not tried.
+- **reqwest instead of `playground-fetch`:** once TCP reaches the
+  internet (the planned relay), Gleam's own `http.rs` (reqwest 0.13,
+  rustls) could stay, given a reqwest 0.13 patch in the toolchain's
+  `crates/` (it has 0.12's).
 - **The Node harness** (`node.ts`) has no `playground-fetch`, and no gate
   job builds gleam.wasm.

@@ -164,7 +164,7 @@ index 1f0bb6a..42eb105 100644
 +    Ok(line)
 +}
 diff --git a/compiler-cli/src/dependencies.rs b/compiler-cli/src/dependencies.rs
-index ee21653..d9f9802 100644
+index ee21653..0556c9c 100644
 --- a/compiler-cli/src/dependencies.rs
 +++ b/compiler-cli/src/dependencies.rs
 @@ -96,7 +96,7 @@ pub fn tree(paths: &ProjectPaths, options: TreeOptions) -> Result<()> {
@@ -194,45 +194,6 @@ index ee21653..d9f9802 100644
      let package_fetcher = PackageFetcher::new(runtime.handle().clone());
  
      let dependency_manager = config.into_dependency_manager(
-@@ -1806,7 +1806,37 @@ impl TarUnpacker for Untar {
-         path: &Utf8Path,
-         mut archive: tar::Archive<GzDecoder<tar::Entry<'_, WrappedReader>>>,
-     ) -> std::io::Result<()> {
--        archive.unpack(path)
-+        #[cfg(not(target_os = "wasi"))]
-+        return archive.unpack(path);
-+        // tar sets no permissions in WebAssembly, and fails for trying:
-+        // directories and files alone, as their paths are given.
-+        #[cfg(target_os = "wasi")]
-+        {
-+            for entry in archive.entries()? {
-+                let mut entry = entry?;
-+                let relative = entry.path()?.into_owned();
-+                if relative.is_absolute()
-+                    || relative
-+                        .components()
-+                        .any(|part| matches!(part, std::path::Component::ParentDir))
-+                {
-+                    continue;
-+                }
-+                let destination = path.as_std_path().join(&relative);
-+                match entry.header().entry_type() {
-+                    tar::EntryType::Directory => std::fs::create_dir_all(&destination)?,
-+                    tar::EntryType::Regular | tar::EntryType::Continuous => {
-+                        if let Some(parent) = destination.parent() {
-+                            std::fs::create_dir_all(parent)?;
-+                        }
-+                        let mut file = std::fs::File::create(&destination)?;
-+                        let _ = std::io::copy(&mut entry, &mut file)?;
-+                    }
-+                    _ => {}
-+                }
-+            }
-+            Ok(())
-+        }
-     }
- }
- 
 diff --git a/compiler-cli/src/docs.rs b/compiler-cli/src/docs.rs
 index 3998d2d..c5780a9 100644
 --- a/compiler-cli/src/docs.rs

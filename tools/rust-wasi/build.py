@@ -62,6 +62,16 @@ def stamp():
     return hashed.hexdigest()
 
 
+def build_stamp():
+    """What a build through cargo() is made from besides its own sources:
+    the toolchain, crates/'s patches and wasi-sdk."""
+    hashed = hashlib.sha256(f"{stamp()}\0{WASI_SDK_IMAGE}\0".encode())
+    for name in sorted(os.listdir(os.path.join(HERE, "crates"))):
+        with open(os.path.join(HERE, "crates", name), "rb") as f:
+            hashed.update(name.encode() + b"\0" + f.read())
+    return hashed.hexdigest()
+
+
 def docker(script, mounts=(), env=None, workdir="/"):
     """`script` with sh -ec in Rust's image, with the toolchain's rustup
     home at /rustup (as root, for rustup; the files back to us after)."""

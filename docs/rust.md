@@ -39,7 +39,8 @@ ring's; wasi-sdk 33 copied out of its image to `target/rust-wasi/wasi-sdk`
 once and mounted at `/opt/wasi-sdk`), and
 `BUILD_STD` is what to add to build for WASI
 (`-Zbuild-std=std,panic_abort --target wasm32-wasip1`). A build's stamp
-includes the toolchain's (`stamp()`).
+includes `build_stamp()`: the toolchain's, `crates/`'s patches and
+wasi-sdk's.
 
 ## What the patch gives std (`patches/0001-std-playground.patch`)
 
