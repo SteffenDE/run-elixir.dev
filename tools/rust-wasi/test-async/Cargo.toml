@@ -1,0 +1,15 @@
+[package]
+name = "async-check"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Its own workspace: built on its own by tools/rust-wasi/test.py.
+[workspace]
+
+[dependencies]
+tokio = { version = "1", features = ["rt", "net", "io-util", "macros", "time"] }
+reqwest = { version = "0.12", default-features = false }
+
+[profile.release]
+opt-level = "s"

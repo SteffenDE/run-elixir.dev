@@ -1,0 +1,41 @@
+diff --git a/src/net/tcp/listener.rs b/src/net/tcp/listener.rs
+index b09dfd5..8f29047 100644
+--- a/src/net/tcp/listener.rs
++++ b/src/net/tcp/listener.rs
+@@ -95,6 +95,15 @@ impl TcpListener {
+         Ok(listener)
+     }
+ 
++    /// WASI preview 1 in the Elixir playground, whose std listens over its
++    /// host's sockets: std's bind, then nonblocking.
++    #[cfg(all(target_os = "wasi", target_env = "p1"))]
++    pub fn bind(addr: SocketAddr) -> io::Result<TcpListener> {
++        let listener = net::TcpListener::bind(addr)?;
++        listener.set_nonblocking(true)?;
++        Ok(TcpListener::from_std(listener))
++    }
++
+     /// Creates a new `TcpListener` from a standard `net::TcpListener`.
+     ///
+     /// This function is intended to be used to wrap a TCP listener from the
+diff --git a/src/net/tcp/stream.rs b/src/net/tcp/stream.rs
+index 7dcdc83..b2ef36b 100644
+--- a/src/net/tcp/stream.rs
++++ b/src/net/tcp/stream.rs
+@@ -98,6 +98,16 @@ impl TcpStream {
+         Ok(stream)
+     }
+ 
++    /// WASI preview 1 in the Elixir playground, whose std connects over its
++    /// host's sockets: std's connect (it waits until the connection is
++    /// open), then nonblocking.
++    #[cfg(all(target_os = "wasi", target_env = "p1"))]
++    pub fn connect(addr: SocketAddr) -> io::Result<TcpStream> {
++        let stream = net::TcpStream::connect(addr)?;
++        stream.set_nonblocking(true)?;
++        Ok(TcpStream::from_std(stream))
++    }
++
+     /// Creates a new `TcpStream` from a standard `net::TcpStream`.
+     ///
+     /// This function is intended to be used to wrap a TCP stream from the

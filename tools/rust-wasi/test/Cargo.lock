@@ -5,3 +5,19 @@ version = 4
 [[package]]
 name = "std-check"
 version = "0.1.0"
+
+[[patch.unused]]
+name = "hyper-util"
+version = "0.1.21"
+
+[[patch.unused]]
+name = "mio"
+version = "1.2.4"
+
+[[patch.unused]]
+name = "reqwest"
+version = "0.12.28"
+
+[[patch.unused]]
+name = "tokio"
+version = "1.54.1"

@@ -9,6 +9,9 @@ import { newProject, output, prompted, run } from './helpers';
 // listens in the project and listening for it.
 const C_CHECK = new URL('../../../target/wasi-compat/socket-check.wasm', import.meta.url);
 const RUST_CHECK = new URL('../../../target/rust-wasi/std-check.wasm', import.meta.url);
+// tokio's networking and reqwest with the toolchain's crate patches
+// (tools/rust-wasi/test-async).
+const ASYNC_CHECK = new URL('../../../target/rust-wasi/async-check.wasm', import.meta.url);
 
 async function upload(page: Page, from: URL, to: string): Promise<void> {
   const bytes = readFileSync(from).toString('base64');
@@ -103,7 +106,7 @@ test("a C program listens, connects, and reaches the project's servers and they 
 
 test("a Rust program's std connects to the project's servers and serves them", async ({ page }) => {
   test.skip(
-    !existsSync(RUST_CHECK) || !existsSync(C_CHECK),
+    !existsSync(RUST_CHECK) || !existsSync(C_CHECK) || !existsSync(ASYNC_CHECK),
     'python3 -I tools/rust-wasi/test.py and tools/wasi-compat/test.py first',
   );
   test.setTimeout(300_000);
@@ -111,6 +114,13 @@ test("a Rust program's std connects to the project's servers and serves them", a
   await prompted(page, 1);
   await upload(page, RUST_CHECK, '/work/std-check.wasm');
   await upload(page, C_CHECK, '/work/socket-check.wasm');
+  await upload(page, ASYNC_CHECK, '/work/async-check.wasm');
+
+  // tokio's server and client of its own, and reqwest to it.
+  const tokio = await run(page, './async-check.wasm');
+  expect(tokio).not.toContain('FAILED');
+  for (const name of ['tokio bind', 'tokio connect', 'tokio timer', 'reqwest'])
+    expect(tokio).toContain(`ok ${name}`);
 
   // A Node.js server, and a C program's (a neighbor in the same network).
   await background(
@@ -121,6 +131,9 @@ test("a Rust program's std connects to the project's servers and serves them", a
   const fromNode = await run(page, './std-check.wasm get 8134');
   expect(fromNode).toContain('status HTTP/1.1 200 OK');
   expect(fromNode).toContain('body hello from node');
+  const fromReqwest = await run(page, './async-check.wasm get http://localhost:8134/');
+  expect(fromReqwest).toContain('status 200');
+  expect(fromReqwest).toContain('body hello from node');
   await background(page, './socket-check.wasm serve 8135', 'listening 8135');
   expect(await run(page, './std-check.wasm get 8135')).toContain('body hello from C');
 

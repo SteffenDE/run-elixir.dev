@@ -1,0 +1,159 @@
+diff --git a/src/blocking.rs b/src/blocking.rs
+index 6f60924..f25b362 100644
+--- a/src/blocking.rs
++++ b/src/blocking.rs
+@@ -1,5 +1,6 @@
+ cfg_rt! {
+     #[cfg(not(target_os = "emscripten"))]
++    #[allow(unused_imports)] // (WASI preview 1 resolves without it: net/addr.rs)
+     pub(crate) use crate::runtime::spawn_blocking;
+ 
+     cfg_io_blocking! {
+diff --git a/src/net/addr.rs b/src/net/addr.rs
+index a098990..c695421 100644
+--- a/src/net/addr.rs
++++ b/src/net/addr.rs
+@@ -166,7 +166,6 @@ cfg_net! {
+         type Future = sealed::MaybeReady;
+ 
+         fn to_socket_addrs(&self, _: sealed::Internal) -> Self::Future {
+-            use crate::blocking::spawn_blocking;
+             use sealed::MaybeReady;
+ 
+             // First check if the input parses as a socket address
+@@ -179,9 +178,7 @@ cfg_net! {
+             // Run DNS lookup on the blocking pool
+             let s = self.to_owned();
+ 
+-            MaybeReady(sealed::State::Blocking(spawn_blocking(move || {
+-                std::net::ToSocketAddrs::to_socket_addrs(&s)
+-            })))
++            sealed::lookup(move || std::net::ToSocketAddrs::to_socket_addrs(&s))
+         }
+     }
+ 
+@@ -194,7 +191,6 @@ cfg_net! {
+         type Future = sealed::MaybeReady;
+ 
+         fn to_socket_addrs(&self, _: sealed::Internal) -> Self::Future {
+-            use crate::blocking::spawn_blocking;
+             use sealed::MaybeReady;
+ 
+             let (host, port) = *self;
+@@ -216,9 +212,7 @@ cfg_net! {
+ 
+             let host = host.to_owned();
+ 
+-            MaybeReady(sealed::State::Blocking(spawn_blocking(move || {
+-                std::net::ToSocketAddrs::to_socket_addrs(&(&host[..], port))
+-            })))
++            sealed::lookup(move || std::net::ToSocketAddrs::to_socket_addrs(&(&host[..], port)))
+         }
+     }
+ 
+@@ -284,7 +278,23 @@ pub(crate) mod sealed {
+         #[derive(Debug)]
+         pub(super) enum State {
+             Ready(Option<SocketAddr>),
++            #[cfg_attr(all(target_os = "wasi", target_env = "p1"), allow(dead_code))]
+             Blocking(JoinHandle<io::Result<vec::IntoIter<SocketAddr>>>),
++            // Resolved where it was asked (WASI preview 1 has no threads for
++            // a blocking pool: std's lookup waits in the host).
++            #[allow(dead_code)]
++            Resolved(Option<io::Result<vec::IntoIter<SocketAddr>>>),
++        }
++
++        /// A lookup: on the blocking pool, or (WASI preview 1) at once.
++        pub(super) fn lookup<F>(f: F) -> MaybeReady
++        where
++            F: FnOnce() -> io::Result<vec::IntoIter<SocketAddr>> + Send + 'static,
++        {
++            #[cfg(all(target_os = "wasi", target_env = "p1"))]
++            return MaybeReady(State::Resolved(Some(f())));
++            #[cfg(not(all(target_os = "wasi", target_env = "p1")))]
++            return MaybeReady(State::Blocking(crate::blocking::spawn_blocking(f)));
+         }
+ 
+         #[doc(hidden)]
+@@ -308,6 +318,9 @@ pub(crate) mod sealed {
+ 
+                         Poll::Ready(res)
+                     }
++                    State::Resolved(ref mut res) => {
++                        Poll::Ready(res.take().expect("polled after completion").map(OneOrMore::More))
++                    }
+                 }
+             }
+         }
+diff --git a/src/net/mod.rs b/src/net/mod.rs
+index 868a482..1e8177b 100644
+--- a/src/net/mod.rs
++++ b/src/net/mod.rs
+@@ -29,10 +29,10 @@
+ //! [`AsyncFd`]: crate::io::unix::AsyncFd
+ 
+ mod addr;
+-cfg_not_wasip1! {
+-    #[cfg(feature = "net")]
+-    pub(crate) use addr::to_socket_addrs;
+-}
++// (WASI preview 1 too: the Elixir playground's std resolves and connects,
++// which bind and connect use there.)
++#[cfg(feature = "net")]
++pub(crate) use addr::to_socket_addrs;
+ pub use addr::ToSocketAddrs;
+ 
+ cfg_net! {
+diff --git a/src/net/tcp/listener.rs b/src/net/tcp/listener.rs
+index c7c788b..cc66744 100644
+--- a/src/net/tcp/listener.rs
++++ b/src/net/tcp/listener.rs
+@@ -2,7 +2,7 @@ use crate::io::{Interest, PollEvented};
+ use crate::net::tcp::TcpStream;
+ use crate::util::check_socket_for_blocking;
+ 
+-cfg_not_wasip1! {
++cfg_net! {
+     use crate::net::{to_socket_addrs, ToSocketAddrs};
+ }
+ 
+@@ -60,7 +60,7 @@ cfg_net! {
+ }
+ 
+ impl TcpListener {
+-    cfg_not_wasip1! {
++    cfg_net! {
+         /// Creates a new `TcpListener`, which will be bound to the specified address.
+         ///
+         /// The returned listener is ready for accepting connections.
+@@ -299,7 +299,7 @@ impl TcpListener {
+         }
+     }
+ 
+-    cfg_not_wasip1! {
++    cfg_net! {
+         pub(crate) fn new(listener: mio::net::TcpListener) -> io::Result<TcpListener> {
+             let io = PollEvented::new(listener)?;
+             Ok(TcpListener { io })
+diff --git a/src/net/tcp/stream.rs b/src/net/tcp/stream.rs
+index b453d78..fb76d78 100644
+--- a/src/net/tcp/stream.rs
++++ b/src/net/tcp/stream.rs
+@@ -2,7 +2,7 @@ cfg_not_wasi! {
+     use std::time::Duration;
+ }
+ 
+-cfg_not_wasip1! {
++cfg_net! {
+     use crate::net::{to_socket_addrs, ToSocketAddrs};
+     use std::future::poll_fn;
+ }
+@@ -76,7 +76,7 @@ cfg_net! {
+ }
+ 
+ impl TcpStream {
+-    cfg_not_wasip1! {
++    cfg_net! {
+         /// Opens a TCP connection to a remote host.
+         ///
+         /// `addr` is an address of the remote host. Anything which implements the

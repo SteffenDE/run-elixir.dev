@@ -14,11 +14,23 @@ self-contained C runtime), and `playground`, the same with the patched
 sources (its other files hard links), which `rustup toolchain link` names.
 
 Other builds import this file: cargo(...) runs cargo with it in Docker.
+
+crates/NAME-VERSION.patch: crates patched for the playground's WASI
+(networking that upstream leaves out on preview 1: mio, tokio, hyper-util,
+reqwest), each applied to its release from crates.io in
+target/rust-wasi/crates/, which every build gets as [patch.crates-io]
+(a program on another version of one keeps that version, unpatched).
+Builds also get --cfg tokio_unstable, behind which tokio has WASI's
+networking.
 """
 
 import hashlib
+import io
 import os
+import shutil
 import subprocess
+import tarfile
+import urllib.request
 
 # The repository (this file is tools/NAME/build.py).
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -58,15 +70,50 @@ def docker(script, mounts=(), env=None, workdir="/"):
     subprocess.run(args + [IMAGE, "sh", "-ec", script], check=True)
 
 
+def crates():
+    """crates/'s patched crates in target/rust-wasi/crates/NAME-VERSION:
+    {name: directory name}, each made again when its patch changes."""
+    patched = {}
+    out = os.path.join(OUT, "crates")
+    os.makedirs(out, exist_ok=True)
+    for entry in sorted(os.listdir(os.path.join(HERE, "crates"))):
+        if not entry.endswith(".patch"):
+            continue
+        crate = entry[: -len(".patch")]
+        name, version = crate.rsplit("-", 1)
+        with open(os.path.join(HERE, "crates", entry), "rb") as f:
+            patch = f.read()
+        stamp_file = os.path.join(out, f"{crate}.stamp")
+        wanted = hashlib.sha256(patch).hexdigest()
+        directory = os.path.join(out, crate)
+        if not (os.path.exists(stamp_file) and open(stamp_file).read() == wanted):
+            shutil.rmtree(directory, ignore_errors=True)
+            url = f"https://static.crates.io/crates/{name}/{crate}.crate"
+            with urllib.request.urlopen(url) as response:
+                with tarfile.open(fileobj=io.BytesIO(response.read()), mode="r:gz") as tar:
+                    tar.extractall(out, filter="data")
+            subprocess.run(["patch", "-p1", "-s", "-d", directory, "-i", os.path.join(HERE, "crates", entry)],
+                           check=True)
+            with open(stamp_file, "w") as f:
+                f.write(wanted)
+        patched[name] = crate
+    return patched
+
+
 def cargo(source, args, cargo_home, build, env=None, mounts=()):
     """cargo +playground ARGS in `source` (mounted at /src), its registry in
-    `cargo_home` and its build in `build`: add BUILD_STD to build for WASI."""
+    `cargo_home` and its build in `build`: add BUILD_STD to build for WASI.
+    The patched crates replace theirs (crates())."""
     main()
-    quoted = " ".join("'" + arg.replace("'", "'\\''") + "'" for arg in args)
+    patched = crates()
+    config = [f'--config=patch.crates-io.{name}.path="/crates/{crate}"' for name, crate in patched.items()]
+    quoted = " ".join("'" + arg.replace("'", "'\\''") + "'" for arg in [args[0], *config, *args[1:]])
     docker(
         f"cargo +playground {quoted}",
-        mounts=[(source, "/src"), (cargo_home, "/cargo"), (build, "/build"), *mounts],
-        env={"CARGO_HOME": "/cargo", "CARGO_TARGET_DIR": "/build", **(env or {})},
+        mounts=[(source, "/src"), (cargo_home, "/cargo"), (build, "/build"),
+                (os.path.join(OUT, "crates"), "/crates:ro"), *mounts],
+        env={"CARGO_HOME": "/cargo", "CARGO_TARGET_DIR": "/build",
+             "CARGO_TARGET_WASM32_WASIP1_RUSTFLAGS": "--cfg tokio_unstable", **(env or {})},
         workdir="/src",
     )
 

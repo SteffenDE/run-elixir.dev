@@ -74,6 +74,29 @@ runs on any WASI host.
   `send`, `recv`); no multicast. `ToSocketAddrs` falls back on the
   page's DNS (the tailnet's resolver).
 
+## Patched crates (`crates/`)
+
+What std cannot fix: crates that leave networking out on preview 1, or
+take `wasm32` for the browser. Each `crates/NAME-VERSION.patch` is applied
+to that release from crates.io (`target/rust-wasi/crates/`), and every
+build through `cargo()` gets them as `[patch.crates-io]`, with
+`--cfg tokio_unstable` (behind which tokio has WASI's networking). A
+program on another release of one of them keeps it unpatched (cargo says
+the patch was not used).
+
+| Crate | What the patch does on preview 1 |
+| --- | --- |
+| mio 1.2.4 | `TcpStream::connect` and `TcpListener::bind` by std's (the host's sockets), then nonblocking; its `poll_oneoff` selector already waits on sockets. |
+| tokio 1.54.1 | `TcpStream::connect`, `TcpListener::bind` and names (`lookup_host`, `ToSocketAddrs` for strings) there too, a lookup resolved where it is asked: there is no thread for a blocking pool. `TcpSocket` and `UdpSocket` stay out. |
+| hyper-util 0.1.21 | No socket2 (which has no preview 1): `HttpConnector` connects by tokio's `TcpStream::connect`, without socket options; `GaiResolver` resolves in a task, not on the blocking pool. |
+| reqwest 0.12.28 | Its native client (hyper, tokio) rather than the browser's: `wasm32` means the browser only off WASI. |
+
+So `reqwest::get("http://localhost:4000/")` on a `current_thread` runtime
+works (`tools/rust-wasi/test-async`, `async-check`). A connect blocks the
+program until it is open (std's: the host suspends it), which for the
+machine's own address is at once. Not tried: TLS (rustls, ring's C), and
+HTTP/2.
+
 ## Running one
 
 The shell runs a WASI program from the project's files by its path, as an
@@ -93,13 +116,9 @@ Firefox and WebKit.
 
 ## Not done
 
-- **Crates that are not std:** tar's `wasm32` code still fails when it
-  sets permissions, and reqwest has no WASI. A
-  `[patch.crates-io]` set the toolchain gives every build, and a small
-  `playground-http` crate over `playground-fetch`, would take them out
-  of the programs' patches.
-- **async runtimes:** mio and tokio's networking on `wasm32-wasip1`
-  (`poll_oneoff` knows sockets now), and reqwest's native backend.
+- **More crates:** tar's `wasm32` code still fails when it sets
+  permissions (a patch for `crates/`), and TLS for reqwest (rustls with
+  ring's C, wasi-sdk's clang).
 - **Building in the playground:** `cargo` itself does not run there.
 - **Signals, `getpid`, process groups:** no host calls.
 - **The patch against a newer nightly:** each bump of `NIGHTLY` rebases

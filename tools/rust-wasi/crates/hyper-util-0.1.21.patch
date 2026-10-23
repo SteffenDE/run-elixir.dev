@@ -1,0 +1,103 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index d47f791..9606e2d 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -205,7 +205,9 @@ optional = true
+ [dependencies.pin-project-lite]
+ version = "0.2.4"
+ 
+-[dependencies.socket2]
++# Not on WASI preview 1 (the Elixir playground's std connects there
++# itself: src/client/legacy/connect/http.rs).
++[target.'cfg(not(all(target_os = "wasi", target_env = "p1")))'.dependencies.socket2]
+ version = "0.6"
+ features = ["all"]
+ optional = true
+diff --git a/src/client/legacy/connect/dns.rs b/src/client/legacy/connect/dns.rs
+index 6711503..867c058 100644
+--- a/src/client/legacy/connect/dns.rs
++++ b/src/client/legacy/connect/dns.rs
+@@ -115,11 +115,17 @@ impl Service<Name> for GaiResolver {
+     }
+ 
+     fn call(&mut self, name: Name) -> Self::Future {
+-        let blocking = tokio::task::spawn_blocking(move || {
++        let lookup = move || {
+             (&*name.host, 0)
+                 .to_socket_addrs()
+                 .map(|i| SocketAddrs { iter: i })
+-        });
++        };
++        #[cfg(not(all(target_os = "wasi", target_env = "p1")))]
++        let blocking = tokio::task::spawn_blocking(lookup);
++        // WASI preview 1 has no threads for a blocking pool: a task of its
++        // own (std's lookup waits in the host).
++        #[cfg(all(target_os = "wasi", target_env = "p1"))]
++        let blocking = tokio::task::spawn(async move { lookup() });
+ 
+         GaiFuture { inner: blocking }
+     }
+diff --git a/src/client/legacy/connect/http.rs b/src/client/legacy/connect/http.rs
+index d6c59b7..e8dc9e8 100644
+--- a/src/client/legacy/connect/http.rs
++++ b/src/client/legacy/connect/http.rs
+@@ -11,8 +11,11 @@ use std::time::Duration;
+ use futures_util::future::Either;
+ use http::uri::{Scheme, Uri};
+ use pin_project_lite::pin_project;
++#[cfg(not(all(target_os = "wasi", target_env = "p1")))]
+ use socket2::TcpKeepalive;
+-use tokio::net::{TcpSocket, TcpStream};
++#[cfg(not(all(target_os = "wasi", target_env = "p1")))]
++use tokio::net::TcpSocket;
++use tokio::net::TcpStream;
+ use tokio::time::Sleep;
+ use tracing::{debug, trace, warn};
+ 
+@@ -100,6 +103,7 @@ struct TcpKeepaliveConfig {
+     retries: Option<u32>,
+ }
+ 
++#[cfg(not(all(target_os = "wasi", target_env = "p1")))]
+ impl TcpKeepaliveConfig {
+     /// Converts into a `socket2::TcpKeealive` if there is any keep alive configuration.
+     fn into_tcpkeepalive(self) -> Option<TcpKeepalive> {
+@@ -810,6 +814,7 @@ impl ConnectingTcpRemote {
+     }
+ }
+ 
++#[cfg(not(all(target_os = "wasi", target_env = "p1")))]
+ fn bind_local_address(
+     socket: &socket2::Socket,
+     dst_addr: &SocketAddr,
+@@ -838,6 +843,30 @@ fn bind_local_address(
+     Ok(())
+ }
+ 
++/// WASI preview 1 in the Elixir playground: tokio's connect, over the
++/// playground's std (no socket options: its host's connections have none).
++#[cfg(all(target_os = "wasi", target_env = "p1"))]
++fn connect(
++    addr: &SocketAddr,
++    _config: &Config,
++    connect_timeout: Option<Duration>,
++) -> Result<impl Future<Output = Result<TcpStream, ConnectError>>, ConnectError> {
++    let addr = *addr;
++    Ok(async move {
++        let connect = TcpStream::connect(addr);
++        match connect_timeout {
++            Some(dur) => match tokio::time::timeout(dur, connect).await {
++                Ok(Ok(s)) => Ok(s),
++                Ok(Err(e)) => Err(e),
++                Err(e) => Err(io::Error::new(io::ErrorKind::TimedOut, e)),
++            },
++            None => connect.await,
++        }
++        .map_err(ConnectError::m("tcp connect error"))
++    })
++}
++
++#[cfg(not(all(target_os = "wasi", target_env = "p1")))]
+ fn connect(
+     addr: &SocketAddr,
+     config: &Config,
