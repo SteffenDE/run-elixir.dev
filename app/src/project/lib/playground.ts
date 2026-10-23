@@ -25,7 +25,8 @@ import { PortConnection } from '@/runtime/portConnection';
 import { postgres } from '@/runtime/postgres';
 import { REPORT, lineDiscipline } from '@/runtime/terminal';
 import { BUILD, RUNTIME } from '@/shared/lib/build';
-import { Rpc } from '@/shared/lib/rpc';
+import type { Rpc } from '@/shared/lib/rpc';
+import { startExecFrame } from '@/shared/lib/execFrame';
 import {
   connectTailscale,
   IEX,
@@ -631,67 +632,6 @@ export const local: Workspace = {
   restartServer,
 };
 
-// The frame that runs the project (e-KEY on the usercontent domain), its
-// worker's port once it started. After the page's load: a frame of
-// another site would hold its load event up (Firefox) until it started.
-async function startFrame(origin: string, signal: AbortSignal): Promise<Rpc> {
-  if (document.readyState !== 'complete')
-    await new Promise<void>((resolve, reject) => {
-      const loaded = () => {
-        signal.removeEventListener('abort', cancelled);
-        resolve();
-      };
-      const cancelled = () => {
-        removeEventListener('load', loaded);
-        reject(signal.reason);
-      };
-      signal.addEventListener('abort', cancelled, { once: true });
-      addEventListener('load', loaded, { once: true });
-    });
-  signal.throwIfAborted();
-  return new Promise((resolve, reject) => {
-    const element = document.createElement('iframe');
-    element.src = `${origin}/exec.html`;
-    element.className = 'exec-frame';
-    element.setAttribute('aria-hidden', 'true');
-    element.tabIndex = -1;
-    // Its own SharedArrayBuffers and threads (Chromium asks for this).
-    element.allow = 'cross-origin-isolated';
-    const cleanup = () => {
-      removeEventListener('message', loaded);
-      signal.removeEventListener('abort', cancelled);
-      clearTimeout(timer);
-    };
-    const cancelled = () => {
-      cleanup();
-      element.remove();
-      reject(signal.reason);
-    };
-    const timer = setTimeout(() => {
-      cleanup();
-      element.remove();
-      reject(new Error(`${origin}: the project did not start`));
-    }, 30000);
-    const loaded = (event: MessageEvent) => {
-      if (event.origin !== origin || event.source !== element.contentWindow) return;
-      if (event.data?.kind !== 'playground-exec-loaded') return;
-      cleanup();
-      if (!event.data.isolated) {
-        element.remove();
-        reject(new Error(`${origin} is not cross-origin isolated (see docs/frames.md).`));
-        return;
-      }
-      const channel = new MessageChannel();
-      element.contentWindow!.postMessage({ kind: 'playground-exec' }, origin, [channel.port2]);
-      resolve(new Rpc(channel.port1));
-    };
-    addEventListener('message', loaded);
-    signal.addEventListener('abort', cancelled, { once: true });
-    frame = element;
-    document.body.append(element);
-  });
-}
-
 // Start a project of `kind`: the frame that runs it, its files, and the
 // first shell. `id`: the stored project's, whose changes are kept (none
 // for a temporary IEx). False if startup was cancelled or failed.
@@ -748,7 +688,9 @@ export async function start(workspaceKind: WorkspaceKind, id: string | null): Pr
   }
   settings = applied(user, project);
   try {
-    const rpc = await startFrame(origin, signal);
+    const rpc = await startExecFrame(origin, signal, document.body, (element) => {
+      frame = element;
+    });
     if (signal.aborted) {
       rpc.close();
       return false;
