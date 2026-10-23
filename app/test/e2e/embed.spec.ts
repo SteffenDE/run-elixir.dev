@@ -27,15 +27,15 @@ async function embedded(
 ): Promise<number> {
   await page.goto(EMBEDDER);
   return page.evaluate(
-    async ({ runtime, project, extra }) => {
+    async (given) => {
       const { create } = await window.embed.module;
       const started = performance.now();
       window.sandbox = await create({
-        runtime,
-        project,
+        runtime: given.runtime,
+        project: given.project,
         container: document.getElementById('frames'),
         onProgress: (event: unknown) => window.embed.progress.push(event),
-        ...extra,
+        ...given.extra,
       });
       return performance.now() - started;
     },
@@ -46,8 +46,8 @@ async function embedded(
 // A command's stdout, stderr and status, run without a tty.
 function run(page: Page, command: string | string[], options: object = {}) {
   return page.evaluate(
-    async ({ command, options }) => {
-      const process = window.sandbox.spawn(command, options);
+    async (given) => {
+      const process = window.sandbox.spawn(given.command, given.options);
       const out: Uint8Array[] = [];
       const err: Uint8Array[] = [];
       process.onStdout((bytes: Uint8Array) => out.push(bytes));
@@ -62,10 +62,10 @@ function run(page: Page, command: string | string[], options: object = {}) {
 }
 
 // A raw HTTP/1.1 GET over connect(port): the response's text.
-function get(page: Page, port: number, path: string, extra = '') {
+function get(page: Page, port: number, path: string, headers = '') {
   return page.evaluate(
-    async ({ port, path, extra }) => {
-      const stream = await window.sandbox.connect(port);
+    async ({ to, at, more }) => {
+      const stream = await window.sandbox.connect(to);
       const parts: Uint8Array[] = [];
       const done = new Promise<void>((resolve) => {
         stream.ondata = (bytes: Uint8Array) => parts.push(bytes);
@@ -73,12 +73,12 @@ function get(page: Page, port: number, path: string, extra = '') {
         stream.onclose = resolve;
       });
       stream.write(
-        `GET ${path} HTTP/1.1\r\nhost: localhost:${port}\r\n${extra}connection: close\r\n\r\n`,
+        `GET ${at} HTTP/1.1\r\nhost: localhost:${to}\r\n${more}connection: close\r\n\r\n`,
       );
       await done;
       return parts.map((part) => new TextDecoder().decode(part)).join('');
     },
-    { port, path, extra },
+    { to: port, at: path, more: headers },
   );
 }
 
@@ -165,4 +165,134 @@ test('an embedder runs a Phoenix project: files, commands, its server raw, its p
   await expect.poll(() => previewText(page), { timeout: 60_000 }).toContain('Phoenix Framework');
   if (browserName !== 'firefox')
     await expect(page.frameLocator('#preview').getByText('Peace of mind').first()).toBeVisible();
+});
+
+test("commands: stderr apart, input as it comes, signals, a terminal, the embedder's port", async ({
+  page,
+}) => {
+  await embedded(page, { template: 'empty' });
+
+  // stderr apart from stdout, through brush, Node.js and its children, and a node.
+  expect(await run(page, 'echo out; echo err >&2')).toEqual({
+    stdout: 'out\n',
+    stderr: 'err\n',
+    code: 0,
+  });
+  expect(await run(page, ['node', '-e', "console.log('o'); console.error('e')"])).toEqual({
+    stdout: 'o\n',
+    stderr: 'e\n',
+    code: 0,
+  });
+  const child = await run(page, [
+    'node',
+    '-e',
+    "const r = require('child_process').spawnSync('sh', ['-c', 'echo a; echo b >&2'], { encoding: 'utf8' }); console.log(JSON.stringify([r.stdout, r.stderr]))",
+  ]);
+  expect(child.stdout).toBe('["a\\n","b\\n"]\n');
+  const elixir = await run(page, ['elixir', '-e', 'IO.puts("o"); IO.puts(:stderr, "e")']);
+  expect(elixir).toEqual({ stdout: 'o\n', stderr: 'e\n', code: 0 });
+  const missing = await run(page, 'no-such-program');
+  expect(missing.code).toBe(127);
+  expect(missing.stdout).toBe('');
+  expect(missing.stderr).toContain('no-such-program');
+
+  // Input as it comes, each line answered before the next is written, then its end.
+  const echoed = await page.evaluate(async () => {
+    const process = window.sandbox.spawn([
+      'node',
+      '-e',
+      "process.stdin.on('data', (d) => process.stdout.write(d.toString().toUpperCase())); process.stdin.on('end', () => console.log('END'))",
+    ]);
+    let out = '';
+    const seen = (text: string) =>
+      new Promise<void>((resolve) => {
+        const check = () => (out.includes(text) ? resolve() : setTimeout(check, 20));
+        check();
+      });
+    process.onStdout((bytes: Uint8Array) => (out += new TextDecoder().decode(bytes)));
+    process.write('abc\n');
+    await seen('ABC');
+    process.write('def\n');
+    await seen('DEF');
+    process.closeStdin();
+    const code = await process.exited;
+    return { out, code };
+  });
+  expect(echoed).toEqual({ out: 'ABC\nDEF\nEND\n', code: 0 });
+
+  // A signal: SIGTERM stops it (143).
+  const killed = await page.evaluate(async () => {
+    const process = window.sandbox.spawn(['node', '-e', 'setInterval(() => {}, 1000)']);
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    process.kill('SIGTERM');
+    return process.exited;
+  });
+  expect(killed).toBe(143);
+
+  // A terminal: an interactive shell, its echo and output as a tty's (CR LF).
+  const terminal = await page.evaluate(async () => {
+    const process = window.sandbox.spawn(null, { tty: { cols: 100, rows: 30 } });
+    let out = '';
+    // As a terminal (xterm.js) does: the cursor's position when asked,
+    // which brush's line editor asks for.
+    process.onStdout((bytes: Uint8Array) => {
+      const text = new TextDecoder().decode(bytes);
+      out += text;
+      for (const _ of text.split('\x1b[6n').slice(1)) process.write('\x1b[1;1R');
+    });
+    const seen = (pattern: RegExp) =>
+      new Promise<void>((resolve, reject) => {
+        const until = Date.now() + 60_000;
+        const check = () =>
+          pattern.test(out)
+            ? resolve()
+            : Date.now() > until
+              ? reject(new Error(`not seen: ${pattern} in ${JSON.stringify(out)}`))
+              : setTimeout(check, 50);
+        check();
+      });
+    // oxlint-disable-next-line no-control-regex -- the prompt's colours.
+    await seen(/\/work\x1b\[0m \$ /);
+    for (const key of 'echo $((6*7))') process.write(key);
+    process.write('\r');
+    // oxlint-disable-next-line no-control-regex -- bracketed paste off, then its output.
+    await seen(/\r\n\x1b\[\?2004l42\r\n/);
+    process.kill('SIGKILL');
+    return { out, code: await process.exited };
+  });
+  expect(terminal.out).toContain('\x1b[94m$((6*7))');
+  expect(terminal.code).toBe(137);
+
+  // A port the embedder answers (as Tidewave's MCP bridge on 9832): from a
+  // Node.js process and from a node.
+  await page.evaluate(() =>
+    window.sandbox.serve(
+      9832,
+      (stream: { ondata: unknown; write(s: string): void; end(): void }) => {
+        let request = '';
+        stream.ondata = (bytes: Uint8Array) => {
+          request += new TextDecoder().decode(bytes);
+          if (!request.includes('\r\n\r\n')) return;
+          const path = request.split(' ')[1];
+          const body = `answered ${path}`;
+          stream.write(
+            `HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: ${body.length}\r\nconnection: close\r\n\r\n${body}`,
+          );
+          stream.end();
+        };
+      },
+    ),
+  );
+  const fetched = await run(page, [
+    'node',
+    '-e',
+    "fetch('http://127.0.0.1:9832/socket/mcp-remote-client?sessionId=1', { method: 'POST', body: '{}' }).then((r) => r.text()).then(console.log)",
+  ]);
+  expect(fetched).toMatchObject({ stdout: 'answered /socket/mcp-remote-client?sessionId=1\n' });
+  const fromNode = await run(page, [
+    'elixir',
+    '-e',
+    ':inets.start(); {:ok, {_, _, body}} = :httpc.request(~c"http://127.0.0.1:9832/from-elixir"); IO.puts(body)',
+  ]);
+  expect(fromNode).toMatchObject({ stdout: 'answered /from-elixir\n', code: 0 });
 });

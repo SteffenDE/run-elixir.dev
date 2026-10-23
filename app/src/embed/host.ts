@@ -218,7 +218,9 @@ class Sandbox {
     on('spawnOutput', ({ id, fd, bytes }) => {
       const spawned = this.spawned.get(id);
       const out = spawned?.output ? spawned.output(bytes) : bytes;
-      this.emit('output', { id, fd, bytes: out }, [out.buffer]);
+      // On a terminal both are the terminal (a shell draws its prompt on
+      // stderr, as bash does).
+      this.emit('output', { id, fd: spawned?.tty ? 1 : fd, bytes: out }, [out.buffer]);
     });
     on('spawnTerminal', ({ id, raw, signals }) => this.spawned.get(id)?.raw?.(raw, signals));
     on('spawnExit', ({ id, code }) => {
