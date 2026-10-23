@@ -17,6 +17,8 @@ import { Files, type SearchQuery } from '@/runtime/host/files';
 import { Git, type GitOptions } from '@/runtime/host/git';
 import { ENV } from '@/runtime/setup';
 import {
+  CHUNK,
+  FRAME,
   Node,
   type Connection,
   type Datagram,
@@ -81,6 +83,18 @@ export interface ShellStart {
   env?: Record<string, string>;
 }
 
+// A command embed.html spawns for its embedder (docs/embed.md): `sh -c
+// LINE` in a node of its own, or (line null) an interactive shell; with
+// `tty`, its input and output are a terminal of that size (embed.html
+// keeps its line discipline, as the IDE keeps a shell's), else pipes,
+// its stderr apart from its stdout.
+export interface SpawnStart {
+  line: string | null;
+  cwd: string;
+  env: Record<string, string>;
+  tty: { cols: number; rows: number } | null;
+}
+
 // What the host tells the IDE (events): see the handlers below.
 export type ExecEvents = {
   output: { id: number; bytes: Uint8Array };
@@ -100,6 +114,10 @@ export type ExecEvents = {
   nif: NifBuild;
   // Something a node could not reach without Tailscale (the setup hint).
   blocked: string;
+  // A spawned command's output (fd 1 or 2), exit, and terminal mode.
+  spawnOutput: { id: number; fd: number; bytes: Uint8Array };
+  spawnExit: { id: number; code: number };
+  spawnTerminal: { id: number; raw: boolean; signals: boolean };
 };
 
 const PREVIEW_PORT = 4000;
@@ -122,6 +140,11 @@ let chosenPort: number | null = null;
 let serveNames = serveEpmd(new EpmdRegistry());
 // Shells by id, and every node (shells and the commands they run).
 const shells = new Map<number, Node>();
+// The commands embed.html spawned, by id, and how each ends.
+const spawns = new Map<number, { node: Node; tty: boolean; end(code: number): void }>();
+// The ports the apex answers for the project beyond its services (an
+// embedder's serve(): docs/embed.md), carried there as Postgres is.
+const remote = new Set<number>();
 const nodes = new Set<Node>();
 const commands = new Map<Node, string>();
 const tails = new Map<Node, string>();
@@ -144,7 +167,7 @@ const nodeId = (node: object) => {
 
 // A service the apex answers (Postgres, Hex's cache): the connection (a
 // node's, or a Node.js process's) carried there.
-function apex(service: 'postgres' | 'hex') {
+function apex(service: string) {
   return (connection: Served) => {
     const channel = new MessageChannel();
     carry(connection, channel.port1);
@@ -187,6 +210,7 @@ const scriptPorts: Ports = {
   // listens on the port; with a host, HTTPS by the gateway.
   route(port, host) {
     if (host !== undefined) return (connection) => httpsGateway(connection, { host, port });
+    if (remote.has(port)) return apex(`port:${port}`);
     const service = services()[port];
     if (service) return service;
     const target =
@@ -313,6 +337,7 @@ function updatePeers(): void {
     node.peers([
       ...[...nodes].filter((other) => other !== node).flatMap((other) => [...other.listening]),
       ...scripts.keys(),
+      ...remote,
     ]);
 }
 
@@ -333,6 +358,10 @@ function routeUdpPeer({ from, port, bytes }: Datagram, sender: Node): boolean {
 // A connection a node opened to another node's port, or a Node.js
 // process's: joined to one opened there.
 function routePeer(connection: Connection, port: number): boolean {
+  if (remote.has(port)) {
+    apex(`port:${port}`)(connection);
+    return true;
+  }
   const target =
     [...nodes].find((node) => node !== connection.node && node.listening.has(port)) ??
     scripts.get(port)?.listener;
@@ -444,6 +473,7 @@ const startNode: StartNode = (command, { cwd, env, tty }, output, exit, terminal
 // Which node answers a port: the one listening on it.
 function nodeOn(port: number): Node | null {
   for (const node of shells.values()) if (node.listening.has(port)) return node;
+  for (const { node } of spawns.values()) if (node.listening.has(port)) return node;
   return shells.values().next().value ?? null;
 }
 
@@ -466,6 +496,7 @@ function updateListening(): void {
     byShell[id] = [...node.serving];
     for (const port of node.serving) ports.add(port);
   }
+  for (const { node } of spawns.values()) for (const port of node.serving) ports.add(port);
   const fromScripts = [...scripts].filter(([, { serving }]) => serving).map(([port]) => port);
   for (const port of fromScripts) ports.add(port);
   served = served.filter((port) => ports.has(port));
@@ -643,6 +674,78 @@ const handlers = {
     updateListening();
   },
 
+  // A command for embed.html's embedder (SpawnStart), as id `id`.
+  spawn(id: number, { line, cwd, env, tty }: SpawnStart) {
+    if (!files || !start) throw new Error('the playground is not running');
+    let ended = false;
+    const end = (code: number) => {
+      if (ended) return;
+      ended = true;
+      node.stop();
+      nodes.delete(node);
+      spawns.delete(id);
+      updatePeers();
+      updateListening();
+      rpc.emit('spawnExit', { id, code });
+    };
+    const node = new Node({
+      base: start.build,
+      runtime: start.runtime,
+      files,
+      ...nodeServices(),
+      onoutput: (bytes, fd = 1) => rpc.emit('spawnOutput', { id, fd, bytes }, [bytes.buffer]),
+      onstatus(text) {
+        if (!text.startsWith('failed')) return;
+        rpc.emit('spawnOutput', { id, fd: 2, bytes: encoder.encode(`${text}\n`) });
+        end(1);
+      },
+      onexit: end,
+      onlistening() {
+        updateListening();
+        updatePeers();
+      },
+      onterminal: (raw, signals) => rpc.emit('spawnTerminal', { id, raw, signals }),
+    });
+    spawns.set(id, { node, tty: !!tty, end });
+    nodes.add(node);
+    updatePeers();
+    if (tty) node.resize(tty.cols, tty.rows);
+    node.start({
+      ...(line === null ? { shell: true } : { command: ['sh', '-c', line] }),
+      cwd,
+      boots: setup.boots,
+      env: { ...hexEnv, PLAYGROUND_COOKIE: COOKIE, ...previewEnv(), ...env, PWD: cwd },
+      tty: [!!tty, !!tty],
+    });
+  },
+  // Its input: a terminal's keys (as embed.html's line discipline passes
+  // them), or a pipe's bytes; and their end.
+  spawnInput(id: number, bytes: Uint8Array) {
+    const spawned = spawns.get(id);
+    if (!spawned) return;
+    for (let at = 0; at < bytes.length; at += CHUNK)
+      spawned.node.frame(FRAME.INPUT, spawned.tty ? 0 : 1, bytes.subarray(at, at + CHUNK));
+  },
+  spawnEnd(id: number) {
+    const spawned = spawns.get(id);
+    if (spawned?.tty) spawned.node.frame(FRAME.INPUT, 0, Uint8Array.of(4));
+    else spawned?.node.frame(FRAME.INPUT, 2);
+  },
+  spawnResize: (id: number, cols: number, rows: number) => spawns.get(id)?.node.resize(cols, rows),
+  // A signal: SIGINT is Ctrl+C's (a node's break, a program's stop);
+  // another stops it at once, its status 128 + the signal's.
+  spawnKill(id: number, signal: number) {
+    const spawned = spawns.get(id);
+    if (signal === 2) spawned?.node.interrupt();
+    else spawned?.end(128 + signal);
+  },
+  // The ports the apex answers (embed.html's embedder's serve()).
+  serveRemote(ports: number[]) {
+    remote.clear();
+    for (const port of ports) remote.add(port);
+    updatePeers();
+  },
+
   // A connection to a server a node or a Node.js process runs on `port` (a
   // live session's guest's preview), carried on the port the IDE gave.
   connectServer(port: number, through: MessagePort) {
@@ -651,7 +754,7 @@ const handlers = {
       carry(script.listener.connect(port), through);
       return true;
     }
-    for (const node of shells.values())
+    for (const node of [...shells.values(), ...[...spawns.values()].map(({ node }) => node)])
       if (node.serving.has(port)) {
         carry(node.connect(port), through);
         return true;
@@ -690,6 +793,8 @@ const handlers = {
     await files?.flush().catch(() => {});
     for (const node of nodes) node.stop();
     nodes.clear();
+    spawns.clear();
+    remote.clear();
     scripts.clear();
     scriptUdp.clear();
     shells.clear();
