@@ -505,3 +505,78 @@ test('a Phoenix app from an archive boots, and Tidewave answers on it', async ({
   expect(tools).toMatch(/^HTTP\/1\.1 200/);
   expect(tools).toContain('project_eval');
 });
+
+test('only the sites the playground names may embed it, at its OTP and Elixir', async ({
+  page,
+  browserName,
+}) => {
+  // Another site: embed.html's frame-ancestors keeps it out (it never says
+  // it loaded).
+  await page.goto(`http://other.localhost:${PORT}/favicon.ico`);
+  const loaded = await page.evaluate(
+    (apex) =>
+      new Promise<boolean>((resolve) => {
+        const frame = document.createElement('iframe');
+        frame.src = `${apex}/embed.html`;
+        addEventListener('message', (event) => {
+          if (event.data?.kind === 'run-elixir-embed-loaded') resolve(true);
+        });
+        document.body.append(frame);
+        setTimeout(() => resolve(false), 5000);
+      }),
+    `http://playground.localhost:${PORT}`,
+  );
+  expect(loaded).toBe(false);
+
+  // A runtime other than the site's.
+  await page.goto(EMBEDDER);
+  const refused = await page.evaluate(async () => {
+    const { create } = await window.embed.module;
+    return create({ runtime: { otp: '28.0', elixir: '1.18.0' }, project: { template: 'empty' } })
+      .then(() => 'created')
+      .catch((error: Error & { code?: string }) => `${error.code}: ${error.message}`);
+  });
+  expect(refused).toMatch(/^ERUNTIME: run-elixir.dev runs OTP 29\.1\.2 and Elixir 1\.20\.4/);
+  // The API's version, as embed.html answers it.
+  await embedded(page, { template: 'empty' });
+  expect(await page.evaluate(() => window.sandbox.hello)).toMatchObject({
+    apiVersion: 1,
+    runtime: { otp: '29.1.2', elixir: '1.20.4' },
+  });
+  console.log(`${browserName}: refused as it should`);
+});
+
+test("a kept project's files, and ~/.claude, are there again after a reload", async ({
+  page,
+  browserName,
+}) => {
+  const project = { id: 'tidewave-test-app', template: 'phoenix' };
+  const cold = await embedded(page, project, { persist: true });
+  await page.evaluate(async () => {
+    await window.sandbox.fs.write('/work/playground/kept.txt', 'kept');
+    await window.sandbox.fs.write('/home/user/.claude/.credentials.json', '{"token":"x"}');
+    await window.sandbox.shutdown();
+  });
+  const warm = await embedded(page, project, { persist: true });
+  console.log(`${browserName}: create() cold ${Math.round(cold)} ms, warm ${Math.round(warm)} ms`);
+  const read = (path: string) =>
+    page.evaluate(async (at) => new TextDecoder().decode(await window.sandbox.fs.read(at)), path);
+  expect(await read('/work/playground/kept.txt')).toBe('kept');
+  expect(await read('/home/user/.claude/.credentials.json')).toBe('{"token":"x"}');
+  const startedAt = Date.now();
+  await page.evaluate(() => {
+    const server = window.sandbox.spawn('mix phx.server');
+    window.embed.server = '';
+    const keep = (bytes: Uint8Array) => (window.embed.server += new TextDecoder().decode(bytes));
+    server.onStdout(keep);
+    server.onStderr(keep);
+  });
+  await page.waitForFunction(
+    () => /Running PlaygroundWeb.Endpoint/.test(window.embed.server),
+    null,
+    {
+      timeout: 240_000,
+    },
+  );
+  console.log(`${browserName}: warm Phoenix running ${Date.now() - startedAt} ms after spawn`);
+});
