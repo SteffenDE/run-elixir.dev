@@ -74,7 +74,9 @@ export function descriptors(wasi: WASI): Omit<Local, Basic> {
       if (!entry) return E.BADF;
       const v = wasi.view();
       const type = entry.socket
-        ? FILETYPE.SOCKET_STREAM
+        ? entry.socket.datagram
+          ? FILETYPE.SOCKET_DGRAM
+          : FILETYPE.SOCKET_STREAM
         : entry.stream
           ? FILETYPE.CHAR
           : entry.node instanceof Dir

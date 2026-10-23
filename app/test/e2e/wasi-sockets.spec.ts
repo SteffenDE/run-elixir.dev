@@ -64,6 +64,13 @@ test("a C program listens, connects, and reaches the project's servers and they 
     'connection refused',
     'getaddrinfo localhost',
     'getaddrinfo unknown',
+    'udp bind',
+    'udp sendto',
+    'udp recvfrom',
+    'udp connect',
+    'udp send',
+    'udp recv',
+    'udp SO_TYPE',
   ])
     expect(self).toContain(`ok ${name}`);
 
@@ -131,4 +138,32 @@ test("a Rust program's std connects to the project's servers and serves them", a
       `node -e "fetch('http://localhost:8136/').then((r) => r.text()).then(console.log)"`,
     ),
   ).toContain('hello from Rust');
+});
+
+test("C and Rust programs answer datagrams, and names go to the page's DNS", async ({ page }) => {
+  test.skip(
+    !existsSync(RUST_CHECK) || !existsSync(C_CHECK),
+    'python3 -I tools/rust-wasi/test.py and tools/wasi-compat/test.py first',
+  );
+  test.setTimeout(300_000);
+  await newProject(page, 'empty');
+  await prompted(page, 1);
+  await upload(page, RUST_CHECK, '/work/std-check.wasm');
+  await upload(page, C_CHECK, '/work/socket-check.wasm');
+  await background(page, './socket-check.wasm udp-echo 9101', 'echoing 9101');
+  await background(page, './std-check.wasm udp-echo 9102', 'echoing 9102');
+  // A node (the same worker's) sends to each and hears the answer.
+  const echoed = await run(
+    page,
+    `elixir -e '{:ok, s} = :gen_udp.open(0, [:binary, active: false]); ` +
+      `for p <- [9101, 9102] do :ok = :gen_udp.send(s, {127, 0, 0, 1}, p, "ping #{p}"); ` +
+      `{:ok, {_, ^p, data}} = :gen_udp.recv(s, 0, 5000); IO.puts(data) end'`,
+  );
+  expect(echoed).toContain('PING 9101');
+  expect(echoed).toContain('PING 9102');
+  // Without Tailscale the page's DNS knows no other name, at once.
+  const started = Date.now();
+  expect(await run(page, './std-check.wasm lookup example.com')).toContain('no address');
+  expect(Date.now() - started).toBeLessThan(5000);
+  expect(await run(page, './std-check.wasm lookup localhost')).toContain('address 127.0.0.1');
 });

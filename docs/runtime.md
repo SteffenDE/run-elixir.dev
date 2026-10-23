@@ -141,7 +141,7 @@ port, a UDP port's by port).
 ### Sockets for WASI programs (`sockets.ts`)
 
 A program built for WASI and run as a process of the worker
-([below](#processes-processests)) gets TCP over the worker's programs'
+([below](#processes-processests)) gets TCP and UDP over the worker's programs'
 `Network`, as a node's sockets are: the `sockets` imports for what
 preview 1 lacks, and preview 1's own calls on the socket's descriptor
 for the rest. C programs reach them through wasi-compat's `socket()`,
@@ -152,12 +152,13 @@ programs through the playground's std (`TcpStream`, `TcpListener`,
 
 | Import | What it does |
 | --- | --- |
-| `socket(family, type, fd)` | A stream socket (type 1). |
+| `socket(family, type, fd)` | A stream (type 1) or datagram (2) socket. |
 | `connect(fd, address)` | To the machine's own address: a listener of a program's, the worker's node, the project's other nodes and Node.js processes (`peers`), the page's services (Postgres, epmd, DNS); else ECONNREFUSED. To another host through the page (`remote.dial`: the user's tailnet), waiting until it is open; nonblocking, EINPROGRESS and then `error`. |
 | `bind(fd, address)`, `listen(fd, backlog)` | Listens on the port (0: an ephemeral one) at bind; the page hears of it (`listening`), so the preview and the project's processes reach it. |
 | `local(fd, address)`, `peer(fd, address)` | getsockname, getpeername. |
 | `error(fd, errno)` | SO_ERROR. |
-| `resolve(name, length, addresses, max, count)` | An address as itself, names from `/etc/hosts`, `localhost` and `*.localhost`; ENOENT for any other (no DNS yet). |
+| `sendto(fd, buffer, length, address, sent)`, `recvfrom(fd, buffer, length, flags, address, got)` | A datagram socket's: to an address (0: its peer, after `connect`) from its UDP port (an ephemeral one if it has none), and the next datagram (flags 1: peek) with whom from. A program's, a node's (the worker's or the project's) or the page's UDP port on the machine's own address, else another host (the tailnet). |
+| `resolve(name, length, addresses, max, count)` | An address as itself, names from `/etc/hosts`, `localhost` and `*.localhost`, else the page's DNS (A and AAAA over UDP to 127.0.0.53, as a node's resolver asks: Tailscale's resolver, or no such name at once without it); ENOENT for what none knows. |
 
 `fd_read`, `fd_write`, `sock_recv` (`MSG_PEEK`), `sock_send`,
 `sock_accept` and `sock_shutdown` (`SHUT_WR` ends what it sends) answer
@@ -167,8 +168,9 @@ readiness (data, its end, a connection waiting, a connect done). A call
 with nothing to answer yet suspends the program (JSPI) until the socket
 changes or the page sends a frame (`rest`, which then takes it in); a
 nonblocking socket gets EAGAIN. A program a node starts (`System.cmd`) is a
-process of the same table, with the same network. Not yet: UDP, and DNS
-for other names.
+process of the same table, with the same network. A datagram socket
+reads and writes one datagram at a time (`read`/`recv`: the rest of a long
+one is dropped; `write`/`send`: to its peer). Not yet: multicast.
 
 ### Programs (`process.ts`)
 

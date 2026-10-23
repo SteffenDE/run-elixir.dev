@@ -38,6 +38,7 @@ test("a Rust program's std starts processes, pipes their streams and waits for t
     'tcp listener and connection',
     'tcp refused',
     'lookup',
+    'udp',
   ])
     expect(out).toContain(`ok ${name}`);
 });

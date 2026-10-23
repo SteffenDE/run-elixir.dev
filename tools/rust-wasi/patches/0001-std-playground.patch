@@ -86,14 +86,14 @@ index 46d5d33..91efe7a 100644
  pub fn set_perm_nofollow(_p: &CStr, _perm: FilePermissions) -> io::Result<()> {
      // VxWorks has no `O_NOFOLLOW`, and its `fchmodat` rejects
 diff --git a/std/src/sys/net/connection/wasip1.rs b/std/src/sys/net/connection/wasip1.rs
-index d461ea8..0ef89fd 100644
+index d461ea8..d8ae638 100644
 --- a/std/src/sys/net/connection/wasip1.rs
 +++ b/std/src/sys/net/connection/wasip1.rs
-@@ -8,6 +8,82 @@ use crate::sys::fd::FileDesc;
+@@ -8,6 +8,93 @@ use crate::sys::fd::FileDesc;
  use crate::sys::{AsInner, FromInner, IntoInner, err2io, unsupported};
  use crate::time::Duration;
  
-+// TCP for the Elixir playground's WASI programs: its host's `sockets`
++// TCP and UDP for the Elixir playground's WASI programs: its host's `sockets`
 +// imports (the playground's app/src/runtime/wasi/sockets.ts), as its C
 +// tools get them through wasi-compat. Reading, writing, accepting and
 +// shutting down are WASI's own calls on the socket's descriptor. An
@@ -119,6 +119,9 @@ index d461ea8..0ef89fd 100644
 +        pub fn peer(fd: i32, at: *mut Address) -> u32;
 +        pub fn error(fd: i32, errno: *mut i32) -> u32;
 +        pub fn resolve(name: *const u8, len: usize, out: *mut Address, max: i32, count: *mut i32) -> u32;
++        pub fn sendto(fd: i32, buf: *const u8, len: usize, to: *const Address, sent: *mut usize) -> u32;
++        pub fn recvfrom(fd: i32, buf: *mut u8, len: usize, flags: i32, from: *mut Address, got: *mut usize)
++        -> u32;
 +    }
 +}
 +
@@ -150,11 +153,19 @@ index d461ea8..0ef89fd 100644
 +    }
 +}
 +
-+// A new stream socket of `addr`'s family.
-+fn new_socket(addr: &SocketAddr) -> io::Result<Socket> {
++// A new stream (or datagram) socket of `addr`'s family.
++fn new_socket_of(addr: &SocketAddr, kind: i32) -> io::Result<Socket> {
 +    let mut fd = -1;
-+    answer(unsafe { host::socket(if addr.is_ipv6() { 6 } else { 4 }, 1, &mut fd) })?;
++    answer(unsafe { host::socket(if addr.is_ipv6() { 6 } else { 4 }, kind, &mut fd) })?;
 +    Ok(unsafe { Socket::from_raw_fd(fd) })
++}
++
++fn new_socket(addr: &SocketAddr) -> io::Result<Socket> {
++    new_socket_of(addr, 1)
++}
++
++fn new_datagram_socket(addr: &SocketAddr) -> io::Result<Socket> {
++    new_socket_of(addr, 2)
 +}
 +
 +fn address_of(socket: &Socket, which: unsafe extern "C" fn(i32, *mut host::Address) -> u32) -> io::Result<SocketAddr> {
@@ -172,7 +183,7 @@ index d461ea8..0ef89fd 100644
  pub struct Socket(FileDesc);
  
  pub struct TcpStream {
-@@ -59,32 +135,44 @@ impl FromRawFd for Socket {
+@@ -59,32 +146,44 @@ impl FromRawFd for Socket {
  }
  
  impl TcpStream {
@@ -227,7 +238,7 @@ index d461ea8..0ef89fd 100644
      }
  
      pub fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
-@@ -116,11 +204,11 @@ impl TcpStream {
+@@ -116,11 +215,11 @@ impl TcpStream {
      }
  
      pub fn peer_addr(&self) -> io::Result<SocketAddr> {
@@ -241,7 +252,7 @@ index d461ea8..0ef89fd 100644
      }
  
      pub fn shutdown(&self, how: Shutdown) -> io::Result<()> {
-@@ -137,40 +225,41 @@ impl TcpStream {
+@@ -137,40 +236,41 @@ impl TcpStream {
          unsupported()
      }
  
@@ -292,7 +303,7 @@ index d461ea8..0ef89fd 100644
      }
  
      pub fn set_nonblocking(&self, state: bool) -> io::Result<()> {
-@@ -220,25 +309,26 @@ pub struct TcpListener {
+@@ -220,25 +320,26 @@ pub struct TcpListener {
  }
  
  impl TcpListener {
@@ -329,7 +340,7 @@ index d461ea8..0ef89fd 100644
      }
  
      pub fn duplicate(&self) -> io::Result<TcpListener> {
-@@ -246,23 +336,23 @@ impl TcpListener {
+@@ -246,23 +347,23 @@ impl TcpListener {
      }
  
      pub fn set_ttl(&self, _: u32) -> io::Result<()> {
@@ -358,7 +369,158 @@ index d461ea8..0ef89fd 100644
      }
  
      pub fn set_nonblocking(&self, state: bool) -> io::Result<()> {
-@@ -484,15 +574,28 @@ impl fmt::Debug for UdpSocket {
+@@ -325,56 +426,72 @@ pub struct UdpSocket {
+ }
+ 
+ impl UdpSocket {
+-    pub fn bind<A: ToSocketAddrs>(_: A) -> io::Result<UdpSocket> {
+-        unsupported()
++    pub fn bind<A: ToSocketAddrs>(addr: A) -> io::Result<UdpSocket> {
++        super::each_addr(addr, |addr| {
++            let socket = new_datagram_socket(addr)?;
++            answer(unsafe { host::bind(socket.as_raw_fd(), &record(addr)) })?;
++            Ok(UdpSocket { inner: socket })
++        })
+     }
+ 
+     pub fn peer_addr(&self) -> io::Result<SocketAddr> {
+-        unsupported()
++        address_of(&self.inner, host::peer)
+     }
+ 
+     pub fn socket_addr(&self) -> io::Result<SocketAddr> {
+-        unsupported()
++        address_of(&self.inner, host::local)
+     }
+ 
+-    pub fn recv_from(&self, _: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
+-        unsupported()
++    pub fn recv_from(&self, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
++        self.receive(buf, 0)
+     }
+ 
+-    pub fn peek_from(&self, _: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
+-        unsupported()
++    pub fn peek_from(&self, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
++        self.receive(buf, 1)
+     }
+ 
+-    pub fn send_to(&self, _: &[u8], _: &SocketAddr) -> io::Result<usize> {
+-        unsupported()
++    fn receive(&self, buf: &mut [u8], flags: i32) -> io::Result<(usize, SocketAddr)> {
++        let mut from = host::Address::default();
++        let mut got = 0;
++        answer(unsafe {
++            host::recvfrom(self.inner.as_raw_fd(), buf.as_mut_ptr(), buf.len(), flags, &mut from, &mut got)
++        })?;
++        Ok((got, socket_addr(&from)))
++    }
++
++    pub fn send_to(&self, buf: &[u8], dst: &SocketAddr) -> io::Result<usize> {
++        let mut sent = 0;
++        answer(unsafe { host::sendto(self.inner.as_raw_fd(), buf.as_ptr(), buf.len(), &record(dst), &mut sent) })?;
++        Ok(sent)
+     }
+ 
+     pub fn duplicate(&self) -> io::Result<UdpSocket> {
+         unsupported()
+     }
+ 
++    // Timeouts and options are kept by nobody (as TcpStream's).
+     pub fn set_read_timeout(&self, _: Option<Duration>) -> io::Result<()> {
+-        unsupported()
++        Ok(())
+     }
+ 
+     pub fn set_write_timeout(&self, _: Option<Duration>) -> io::Result<()> {
+-        unsupported()
++        Ok(())
+     }
+ 
+     pub fn read_timeout(&self) -> io::Result<Option<Duration>> {
+-        unsupported()
++        Ok(None)
+     }
+ 
+     pub fn write_timeout(&self) -> io::Result<Option<Duration>> {
+-        unsupported()
++        Ok(None)
+     }
+ 
+     pub fn set_broadcast(&self, _: bool) -> io::Result<()> {
+-        unsupported()
++        Ok(())
+     }
+ 
+     pub fn broadcast(&self) -> io::Result<bool> {
+-        unsupported()
++        Ok(false)
+     }
+ 
+     pub fn set_multicast_loop_v4(&self, _: bool) -> io::Result<()> {
+@@ -418,35 +535,48 @@ impl UdpSocket {
+     }
+ 
+     pub fn set_ttl(&self, _: u32) -> io::Result<()> {
+-        unsupported()
++        Ok(())
+     }
+ 
+     pub fn ttl(&self) -> io::Result<u32> {
+-        unsupported()
++        Ok(64)
+     }
+ 
+     pub fn take_error(&self) -> io::Result<Option<io::Error>> {
+-        unsupported()
++        take_error(&self.inner)
+     }
+ 
+-    pub fn set_nonblocking(&self, _: bool) -> io::Result<()> {
+-        unsupported()
++    pub fn set_nonblocking(&self, state: bool) -> io::Result<()> {
++        let fdstat = unsafe {
++            wasip1::fd_fdstat_get(self.inner.as_raw_fd() as wasip1::Fd).map_err(err2io)?
++        };
++        let mut flags = fdstat.fs_flags;
++        if state {
++            flags |= wasip1::FDFLAGS_NONBLOCK;
++        } else {
++            flags &= !wasip1::FDFLAGS_NONBLOCK;
++        }
++        unsafe { wasip1::fd_fdstat_set_flags(self.inner.as_raw_fd() as wasip1::Fd, flags).map_err(err2io) }
+     }
+ 
+-    pub fn recv(&self, _: &mut [u8]) -> io::Result<usize> {
+-        unsupported()
++    pub fn recv(&self, buf: &mut [u8]) -> io::Result<usize> {
++        self.receive(buf, 0).map(|(got, _)| got)
+     }
+ 
+-    pub fn peek(&self, _: &mut [u8]) -> io::Result<usize> {
+-        unsupported()
++    pub fn peek(&self, buf: &mut [u8]) -> io::Result<usize> {
++        self.receive(buf, 1).map(|(got, _)| got)
+     }
+ 
+-    pub fn send(&self, _: &[u8]) -> io::Result<usize> {
+-        unsupported()
++    pub fn send(&self, buf: &[u8]) -> io::Result<usize> {
++        let mut sent = 0;
++        answer(unsafe {
++            host::sendto(self.inner.as_raw_fd(), buf.as_ptr(), buf.len(), crate::ptr::null(), &mut sent)
++        })?;
++        Ok(sent)
+     }
+ 
+-    pub fn connect<A: ToSocketAddrs>(&self, _: A) -> io::Result<()> {
+-        unsupported()
++    pub fn connect<A: ToSocketAddrs>(&self, addr: A) -> io::Result<()> {
++        super::each_addr(addr, |addr| answer(unsafe { host::connect(self.inner.as_raw_fd(), &record(addr)) }))
+     }
+ 
+     #[inline]
+@@ -484,15 +614,28 @@ impl fmt::Debug for UdpSocket {
      }
  }
  

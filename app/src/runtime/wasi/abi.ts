@@ -42,7 +42,7 @@ export const E = {
   SRCH: 71,
   XDEV: 75,
 };
-export const FILETYPE = { CHAR: 2, DIR: 3, REG: 4, SOCKET_STREAM: 6, SYMLINK: 7 };
+export const FILETYPE = { CHAR: 2, DIR: 3, REG: 4, SOCKET_DGRAM: 5, SOCKET_STREAM: 6, SYMLINK: 7 };
 // path_open's and path_filestat_get's dirflags: follow a last symbolic link.
 export const LOOKUP_SYMLINKS = 1;
 export const OFLAGS = { CREAT: 1, DIRECTORY: 2, EXCL: 4, TRUNC: 8 };

@@ -70,7 +70,9 @@ runs on any WASI host.
   `sockets` imports ([runtime.md](runtime.md#sockets-for-wasi-programs-socketsts));
   reading, writing and shutdown were already WASI's own calls. Options
   (`nodelay`, timeouts, linger, TTL) are accepted and change nothing.
-  UDP stays unsupported.
+  `UdpSocket` (bind, `send_to`, `recv_from`, `peek_from`, `connect`,
+  `send`, `recv`); no multicast. `ToSocketAddrs` falls back on the
+  page's DNS (the tailnet's resolver).
 
 ## Running one
 
@@ -96,9 +98,6 @@ Firefox and WebKit.
   `[patch.crates-io]` set the toolchain gives every build, and a small
   `playground-http` crate over `playground-fetch`, would take them out
   of the programs' patches.
-- **UDP and DNS:** `UdpSocket` is still unsupported, and names other
-  than the host's (an address, `/etc/hosts`, `localhost`) do not
-  resolve.
 - **async runtimes:** mio and tokio's networking on `wasm32-wasip1`
   (`poll_oneoff` knows sockets now), and reqwest's native backend.
 - **Building in the playground:** `cargo` itself does not run there.

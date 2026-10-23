@@ -302,10 +302,12 @@ export class Network {
   }
   // A UDP port, `port` or (0) an ephemeral one; null if it is taken.
   udpBind(port: number): UdpPort | null {
+    const taken = (p: number) =>
+      this.udp.has(p) || [...(this.neighbors ?? [])].some((other) => other.udp.has(p));
     if (port === 0)
       do port = nextEphemeral();
-      while (this.udp.has(port));
-    if (this.udp.has(port)) return null;
+      while (taken(port));
+    if (taken(port)) return null;
     const bound: UdpPort = { port, queue: [] };
     this.udp.set(port, bound);
     this.remote.bound?.(port);
@@ -314,11 +316,14 @@ export class Network {
   udpUnbind(port: number): void {
     if (this.udp.delete(port)) this.remote.unbound?.(port);
   }
-  // A datagram from the node's port `from`: to another of its ports, or to
-  // the page (its ports, the project's other nodes', other hosts), which
+  // A datagram from the node's port `from`: to another of its ports (or a
+  // neighbor's), or to the page (its ports, the project's other nodes', other hosts), which
   // drops what nobody takes, as UDP does.
   udpSend(from: number, address: string, port: number, bytes: Uint8Array): void {
-    const target = local(address) ? this.udp.get(port) : null;
+    const target = local(address)
+      ? (this.udp.get(port) ??
+        [...(this.neighbors ?? [])].find((other) => other.udp.has(port))?.udp.get(port))
+      : null;
     if (target) {
       target.queue.push({ address: '127.0.0.1', port: from, bytes });
       target.notify?.();

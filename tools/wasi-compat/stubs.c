@@ -288,7 +288,7 @@ int mkstemp(char *template) {
   return -1;
 }
 
-/* TCP sockets: the host's (the `sockets` imports, app/src/runtime/wasi/
+/* TCP and UDP sockets: the host's (the `sockets` imports, app/src/runtime/wasi/
    sockets.ts), over the project's network: the machine's own address
    reaches what listens in the project (its nodes, processes and
    services), another host goes through the page (the user's tailnet).
@@ -304,6 +304,10 @@ SOCKETS(listen) int host_listen(int fd, int backlog);
 SOCKETS(local) int host_local(int fd, struct wasi_address *at);
 SOCKETS(peer) int host_peer(int fd, struct wasi_address *at);
 SOCKETS(error) int host_error(int fd, int *error);
+SOCKETS(sendto) int host_sendto(int fd, const void *buf, size_t len, const struct wasi_address *to,
+                                size_t *sent);
+SOCKETS(recvfrom) int host_recvfrom(int fd, void *buf, size_t len, int flags, struct wasi_address *from,
+                                    size_t *got);
 SOCKETS(resolve) int host_resolve(const char *name, size_t length, struct wasi_address *out, int max,
                                   int *count);
 
@@ -354,8 +358,8 @@ int socket(int domain, int type, int protocol) {
   int nonblocking = type & SOCK_NONBLOCK, fd;
   type &= ~(SOCK_NONBLOCK | SOCK_CLOEXEC);
   if (domain != AF_INET && domain != AF_INET6) { errno = EAFNOSUPPORT; return -1; }
-  if (type != SOCK_STREAM) { errno = EPROTONOSUPPORT; return -1; }
-  int error = host_socket(domain == AF_INET6 ? 6 : 4, 1, &fd);
+  if (type != SOCK_STREAM && type != SOCK_DGRAM) { errno = EPROTONOSUPPORT; return -1; }
+  int error = host_socket(domain == AF_INET6 ? 6 : 4, type == SOCK_DGRAM ? 2 : 1, &fd);
   if (error) { errno = error; return -1; }
   if (nonblocking) (void)__wasi_fd_fdstat_set_flags(fd, __WASI_FDFLAGS_NONBLOCK);
   return fd;
@@ -408,8 +412,12 @@ int getsockopt(int s, int level, int name, void *restrict v, socklen_t *restrict
   if (level == SOL_SOCKET && name == SO_ERROR) {
     int error = host_error(s, &value);
     if (error) return answer(error);
-  } else if (level == SOL_SOCKET && name == SO_TYPE)
-    value = SOCK_STREAM;
+  } else if (level == SOL_SOCKET && name == SO_TYPE) {
+    __wasi_fdstat_t stat;
+    value = !__wasi_fd_fdstat_get(s, &stat) && stat.fs_filetype == __WASI_FILETYPE_SOCKET_DGRAM
+              ? SOCK_DGRAM
+              : SOCK_STREAM;
+  }
   if (v && l && *l >= sizeof value) memcpy(v, &value, sizeof value);
   if (l) *l = sizeof value;
   return 0;
@@ -418,15 +426,30 @@ int getsockopt(int s, int level, int name, void *restrict v, socklen_t *restrict
 /* Options (TCP_NODELAY, SO_REUSEADDR, timeouts) change nothing. */
 int setsockopt(int s, int l, int n, const void *v, socklen_t len) { return 0; }
 
+/* A datagram socket's own (a stream socket's: send and recv). */
 ssize_t sendto(int s, const void *b, size_t n, int f, const struct sockaddr *a, socklen_t l) {
-  return send(s, b, n, f);
+  struct wasi_address r;
+  size_t sent;
+  if (a && to_record(a, l, &r)) return -1;
+  int error = host_sendto(s, b, n, a ? &r : NULL, &sent);
+  if (error == ENOTSUP) return send(s, b, n, f);
+  if (error) return answer(error);
+  return (ssize_t)sent;
 }
 
 ssize_t recvfrom(int s, void *restrict b, size_t n, int f, struct sockaddr *restrict a,
                  socklen_t *restrict l) {
-  ssize_t got = recv(s, b, n, f);
-  if (got >= 0 && a && l) getpeername(s, a, l);
-  return got;
+  struct wasi_address r;
+  size_t got;
+  int error = host_recvfrom(s, b, n, f & MSG_PEEK ? 1 : 0, &r, &got);
+  if (error == ENOTSUP) {
+    ssize_t read = recv(s, b, n, f);
+    if (read >= 0 && a && l) getpeername(s, a, l);
+    return read;
+  }
+  if (error) return answer(error);
+  if (a && l) from_record(&r, a, l);
+  return (ssize_t)got;
 }
 
 /* Names: an address as itself, /etc/hosts, localhost (the host's). */

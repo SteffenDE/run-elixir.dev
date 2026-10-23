@@ -4,11 +4,13 @@
 //!     std-check            processes, files, and TCP of its own
 //!     std-check get PORT   GET / from localhost:PORT: its status line, body
 //!     std-check serve PORT answers requests on PORT until it is stopped
+//!     std-check udp-echo PORT sends each datagram back, upper-cased
+//!     std-check lookup NAME   NAME's addresses
 //!                          (app/test/e2e/wasi-sockets.spec.ts)
 
 use std::fs::{self, File};
 use std::io::{Read, Write};
-use std::net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs};
+use std::net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 use std::process::{Command, Stdio};
 
 fn check(name: &str, result: Result<(), String>) {
@@ -51,6 +53,43 @@ fn serve(port: &str) {
     }
 }
 
+fn udp_echo(port: &str) {
+    let socket = UdpSocket::bind(format!("0.0.0.0:{port}")).expect("bind");
+    println!("echoing {port}");
+    let mut buf = [0u8; 2048];
+    while let Ok((got, from)) = socket.recv_from(&mut buf) {
+        let _ = socket.send_to(&buf[..got].to_ascii_uppercase(), from);
+    }
+}
+
+fn lookup(name: &str) {
+    match (name, 0).to_socket_addrs() {
+        Ok(addrs) => {
+            for addr in addrs {
+                println!("address {}", addr.ip());
+            }
+        }
+        Err(e) => println!("no address: {e}"),
+    }
+}
+
+fn udp() {
+    check("udp", (|| {
+        let a = UdpSocket::bind("127.0.0.1:0").map_err(|e| format!("bind: {e}"))?;
+        let b = UdpSocket::bind("127.0.0.1:0").map_err(|e| format!("bind: {e}"))?;
+        a.send_to(b"hello", b.local_addr().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        let mut buf = [0u8; 16];
+        let (got, from) = b.recv_from(&mut buf).map_err(|e| e.to_string())?;
+        if &buf[..got] != b"hello" || from.port() != a.local_addr().unwrap().port() {
+            return Err(format!("{:?} from {from}", &buf[..got]));
+        }
+        b.connect(from).map_err(|e| e.to_string())?;
+        b.send(b"back").map_err(|e| e.to_string())?;
+        let got = a.recv(&mut buf).map_err(|e| e.to_string())?;
+        (&buf[..got] == b"back").then_some(()).ok_or(format!("{:?}", &buf[..got]))
+    })());
+}
+
 fn tcp() {
     check("tcp listener and connection", (|| {
         let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("bind: {e}"))?;
@@ -91,9 +130,12 @@ fn main() {
     match args.get(1).map(String::as_str) {
         Some("get") => return get(&args[2]),
         Some("serve") => return serve(&args[2]),
+        Some("udp-echo") => return udp_echo(&args[2]),
+        Some("lookup") => return lookup(&args[2]),
         _ => {}
     }
     tcp();
+    udp();
     check("starts in PWD", (|| {
         let here = std::env::current_dir().map_err(|e| e.to_string())?;
         let pwd = std::env::var("PWD").map_err(|e| e.to_string())?;

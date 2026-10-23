@@ -53,10 +53,11 @@ of `tools/` (`build.py`, `patches/`, `config.site`), beside
   kept, not applied (wasi-libc's `sigset_t` is a one-byte placeholder);
   and `program_invocation_name` from `argv[0]`, which wasi-libc has and
   never sets (gnulib's `error()` printed `(null):`). TCP sockets:
-  `socket`, `connect`, `bind`, `listen`, `accept`, `getsockname`,
-  `getpeername`, `getsockopt` (`SO_ERROR`), `setsockopt` (accepted, no
-  effect), `getaddrinfo`, `getnameinfo`, `gethostbyname` and
-  `getservbyname` over the host's `sockets` imports
+  `socket` (stream and datagram), `connect`, `bind`, `listen`, `accept`,
+  `getsockname`, `getpeername`, `sendto`, `recvfrom`, `getsockopt`
+  (`SO_ERROR`, `SO_TYPE`), `setsockopt` (accepted, no effect),
+  `getaddrinfo` (the page's DNS for other names), `getnameinfo`,
+  `gethostbyname` and `getservbyname` over the host's `sockets` imports
   ([runtime.md](runtime.md#sockets-for-wasi-programs-socketsts));
   `read`, `write`, `recv`, `send`, `shutdown` and `poll` are wasi-libc's.
   `include/sys/socket.h` adds what wasi-libc's leaves out for preview 1

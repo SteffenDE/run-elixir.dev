@@ -1,4 +1,4 @@
-// TCP sockets for programs built for WASI (docs/runtime.md#sockets): the
+// TCP and UDP sockets for programs built for WASI (docs/runtime.md#sockets): the
 // `sockets` imports, which wasi-compat's socket(), connect(), bind() and
 // getaddrinfo() call for C and the playground's std for Rust
 // (tools/rust-wasi), over the worker's Network as a node's sockets are.
@@ -12,7 +12,10 @@
 import { E } from './abi';
 import { File } from './fs';
 import type { WASI } from '.';
-import { local, type Endpoint, type Network, type Waiting } from './net';
+import { local, type Endpoint, type Network, type UdpPort, type Waiting } from './net';
+
+const ANY = { 4: '0.0.0.0', 6: '0:0:0:0:0:0:0:0' } as const;
+const LOOPBACK = { 4: '127.0.0.1', 6: '0:0:0:0:0:0:0:1' } as const;
 
 export interface Address {
   family: 4 | 6;
@@ -20,9 +23,13 @@ export interface Address {
   port: number;
 }
 
-// One of a program's sockets: unconnected, listening or connected.
+// One of a program's sockets: a stream socket unconnected, listening or
+// connected; or a datagram socket, on a UDP port once it is bound (or has
+// sent), with a peer once connected.
 export class Socket {
   declare family: 4 | 6;
+  declare datagram: boolean;
+  declare udp: UdpPort | null;
   declare network: Network;
   declare endpoint: Endpoint | null;
   declare listener: { queue: Waiting[]; port: number } | null;
@@ -35,6 +42,8 @@ export class Socket {
 
   constructor(network: Network, family: 4 | 6, endpoint: Endpoint | null = null) {
     this.family = family;
+    this.datagram = false;
+    this.udp = null;
     this.network = network;
     this.endpoint = null;
     this.listener = null;
@@ -51,6 +60,16 @@ export class Socket {
     endpoint.notify = () => this.wake();
   }
 
+  // A datagram socket's UDP port (0: an ephemeral one); false if taken.
+  bindUdp(port: number): boolean {
+    const bound = this.network.udpBind(port);
+    if (!bound) return false;
+    this.udp = bound;
+    bound.notify = () => this.wake();
+    this.local = { family: this.family, address: ANY[this.family], port: bound.port };
+    return true;
+  }
+
   wake(): void {
     for (const waiter of this.waiters.splice(0)) waiter();
   }
@@ -62,6 +81,7 @@ export class Socket {
 
   // What reading it would get now: bytes, its end, or a connection.
   readable(): boolean {
+    if (this.datagram) return (this.udp?.queue.length ?? 0) > 0;
     if (this.listener) return this.listener.queue.length > 0;
     const endpoint = this.endpoint;
     if (!endpoint) return true;
@@ -69,6 +89,7 @@ export class Socket {
   }
 
   writable(): boolean {
+    if (this.datagram) return true;
     return !this.endpoint || this.endpoint.status !== 0;
   }
 
@@ -82,6 +103,11 @@ export class Socket {
       this.network.onqueue?.delete(this.listener.port);
       this.network.unlisten(this.listener.port);
       this.listener = null;
+    }
+    if (this.udp) {
+      this.udp.notify = null;
+      this.network.udpUnbind(this.udp.port);
+      this.udp = null;
     }
     this.wake();
   }
@@ -118,9 +144,6 @@ export function addressBytes(text: string): { family: 4 | 6; bytes: Uint8Array }
   return { family: 6, bytes };
 }
 
-const ANY = { 4: '0.0.0.0', 6: '0:0:0:0:0:0:0:0' } as const;
-const LOOPBACK = { 4: '127.0.0.1', 6: '0:0:0:0:0:0:0:1' } as const;
-
 // The `sockets` imports for `wasi`'s program.
 export function socketCalls(wasi: WASI): WebAssembly.ModuleImports {
   const record = (ptr: number): Address | null => {
@@ -151,12 +174,15 @@ export function socketCalls(wasi: WASI): WebAssembly.ModuleImports {
   };
 
   const calls = {
-    // socket(family, type, fd): a stream socket (type 1) of family 4 or 6.
+    // socket(family, type, fd): a stream (type 1) or datagram (2) socket of
+    // family 4 or 6.
     socket(family: number, type: number, fdPtr: number) {
       if (family !== 4 && family !== 6) return E.AFNOSUPPORT;
-      if (type !== 1) return E.PROTONOSUPPORT;
+      if (type !== 1 && type !== 2) return E.PROTONOSUPPORT;
       const fd = wasi.next++;
-      wasi.fds.set(fd, { socket: new Socket(wasi.network, family) });
+      const socket = new Socket(wasi.network, family);
+      socket.datagram = type === 2;
+      wasi.fds.set(fd, { socket });
       wasi.view().setUint32(fdPtr, fd, true);
       return E.SUCCESS;
     },
@@ -168,9 +194,15 @@ export function socketCalls(wasi: WASI): WebAssembly.ModuleImports {
     connect: new WebAssembly.Suspending(async (fd: number, addressPtr: number) => {
       const socket = socketAt(fd);
       if (!socket) return E.NOTSOCK;
-      if (socket.endpoint || socket.listener) return E.ISCONN;
       const to = record(addressPtr);
       if (!to) return E.AFNOSUPPORT;
+      // A datagram socket's peer: where send() goes, whom recv() hears.
+      if (socket.datagram) {
+        if (!socket.udp && !socket.bindUdp(0)) return E.ADDRINUSE;
+        socket.peer = to;
+        return E.SUCCESS;
+      }
+      if (socket.endpoint || socket.listener) return E.ISCONN;
       const network = socket.network;
       if (local(to.address)) {
         const endpoint = network.connect(to.port);
@@ -213,6 +245,12 @@ export function socketCalls(wasi: WASI): WebAssembly.ModuleImports {
       if (socket.listener || socket.endpoint) return E.INVAL;
       const at = record(addressPtr);
       if (!at) return E.AFNOSUPPORT;
+      if (socket.datagram) {
+        if (socket.udp) return E.INVAL;
+        if (!socket.bindUdp(at.port)) return E.ADDRINUSE;
+        socket.local = { family: at.family, address: at.address, port: socket.udp!.port };
+        return E.SUCCESS;
+      }
       const listening = socket.network.listen(at.port);
       if (!listening) return E.ADDRINUSE;
       socket.listener = listening;
@@ -227,6 +265,7 @@ export function socketCalls(wasi: WASI): WebAssembly.ModuleImports {
     listen(fd: number, _backlog: number) {
       const socket = socketAt(fd);
       if (!socket) return E.NOTSOCK;
+      if (socket.datagram) return E.NOTSUP;
       if (socket.listener) return E.SUCCESS;
       const listening = socket.network.listen(0);
       if (!listening) return E.ADDRINUSE;
@@ -249,7 +288,7 @@ export function socketCalls(wasi: WASI): WebAssembly.ModuleImports {
     peer(fd: number, addressPtr: number) {
       const socket = socketAt(fd);
       if (!socket) return E.NOTSOCK;
-      if (!socket.peer || !socket.endpoint) return E.NOTCONN;
+      if (!socket.peer || (!socket.endpoint && !socket.datagram)) return E.NOTCONN;
       write(addressPtr, socket.peer);
       return E.SUCCESS;
     },
@@ -263,40 +302,190 @@ export function socketCalls(wasi: WASI): WebAssembly.ModuleImports {
       wasi.view().setUint32(errnoPtr, error, true);
       return E.SUCCESS;
     },
-    // resolve(name, length, addresses, max, count): what a name is, at
-    // port 0: an address as itself, names from /etc/hosts, and the
-    // machine's (localhost, *.localhost); ENOENT for any other.
-    resolve(namePtr: number, nameLen: number, outPtr: number, max: number, countPtr: number) {
-      const name = wasi.string(namePtr, nameLen).toLowerCase();
-      const found: Address[] = [];
-      const own = addressBytes(name);
-      if (own)
-        found.push({ family: own.family, address: addressText(own.family, own.bytes), port: 0 });
-      else {
-        for (const [address, names] of hosts(wasi))
-          if (names.includes(name)) {
-            const parsed = addressBytes(address);
-            if (parsed)
-              found.push({
-                family: parsed.family,
-                address: addressText(parsed.family, parsed.bytes),
-                port: 0,
-              });
-          }
-        if (!found.length && (name === 'localhost' || name.endsWith('.localhost')))
-          found.push(
-            { family: 4, address: LOOPBACK[4], port: 0 },
-            { family: 6, address: LOOPBACK[6], port: 0 },
-          );
-      }
-      if (!found.length) return E.NOENT;
-      const count = Math.min(max, found.length);
-      for (let i = 0; i < count; i++) write(outPtr + 20 * i, found[i]);
-      wasi.view().setUint32(countPtr, count, true);
+    // sendto(fd, buffer, length, address, sent): a datagram to `address`
+    // (0: the socket's peer), from its port (an ephemeral one if it has
+    // none yet). To the machine's own address: a program's or a node's UDP
+    // port, or the page's (DNS on 53); else another host (the tailnet).
+    sendto(fd: number, bufPtr: number, len: number, addressPtr: number, sentPtr: number) {
+      const socket = socketAt(fd);
+      if (!socket) return E.NOTSOCK;
+      if (!socket.datagram) return E.NOTSUP;
+      const to = addressPtr ? record(addressPtr) : socket.peer;
+      if (!to) return addressPtr ? E.AFNOSUPPORT : E.NOTCONN;
+      if (!socket.udp && !socket.bindUdp(0)) return E.ADDRINUSE;
+      socket.network.udpSend(
+        socket.udp!.port,
+        to.address,
+        to.port,
+        wasi.bytes(bufPtr, len).slice(),
+      );
+      wasi.view().setUint32(sentPtr, len, true);
       return E.SUCCESS;
     },
+    // recvfrom(fd, buffer, length, flags, address, got): the next datagram
+    // (flags 1: peek), as much as fits, and (address not 0) whom from;
+    // waits for one unless nonblocking (EAGAIN).
+    recvfrom: new WebAssembly.Suspending(
+      async (
+        fd: number,
+        bufPtr: number,
+        len: number,
+        flags: number,
+        addressPtr: number,
+        gotPtr: number,
+      ) => {
+        const socket = socketAt(fd);
+        if (!socket) return E.NOTSOCK;
+        if (!socket.datagram) return E.NOTSUP;
+        if (!socket.udp && !socket.bindUdp(0)) return E.ADDRINUSE;
+        wasi.pump();
+        if (!socket.udp!.queue.length && socket.nonblocking) return E.AGAIN;
+        await until(socket, () => !socket.udp || socket.udp.queue.length > 0);
+        const next = flags & 1 ? socket.udp?.queue[0] : socket.udp?.queue.shift();
+        if (!next) return E.BADF;
+        const part = next.bytes.subarray(0, len);
+        wasi.bytes(bufPtr, part.length).set(part);
+        if (addressPtr) {
+          const from = addressBytes(next.address);
+          write(addressPtr, {
+            family: from?.family ?? socket.family,
+            address: next.address,
+            port: next.port,
+          });
+        }
+        wasi.view().setUint32(gotPtr, part.length, true);
+        return E.SUCCESS;
+      },
+    ),
+    // resolve(name, length, addresses, max, count): what a name is, at
+    // port 0: an address as itself, names from /etc/hosts, the machine's
+    // (localhost, *.localhost), else the page's DNS (127.0.0.53: the
+    // tailnet's resolver; without one, no such name at once); ENOENT for
+    // what none of them knows.
+    resolve: new WebAssembly.Suspending(
+      async (namePtr: number, nameLen: number, outPtr: number, max: number, countPtr: number) => {
+        const name = wasi.string(namePtr, nameLen).toLowerCase();
+        const found: Address[] = [];
+        const own = addressBytes(name);
+        if (own)
+          found.push({ family: own.family, address: addressText(own.family, own.bytes), port: 0 });
+        else {
+          for (const [address, names] of hosts(wasi))
+            if (names.includes(name)) {
+              const parsed = addressBytes(address);
+              if (parsed)
+                found.push({
+                  family: parsed.family,
+                  address: addressText(parsed.family, parsed.bytes),
+                  port: 0,
+                });
+            }
+          if (!found.length && (name === 'localhost' || name.endsWith('.localhost')))
+            found.push(
+              { family: 4, address: LOOPBACK[4], port: 0 },
+              { family: 6, address: LOOPBACK[6], port: 0 },
+            );
+          if (!found.length && wasi.network.remote.udpPorts?.includes(53))
+            found.push(...(await lookup(wasi, name)));
+        }
+        if (!found.length) return E.NOENT;
+        const count = Math.min(max, found.length);
+        for (let i = 0; i < count; i++) write(outPtr + 20 * i, found[i]);
+        wasi.view().setUint32(countPtr, count, true);
+        return E.SUCCESS;
+      },
+    ),
   };
   return calls as unknown as WebAssembly.ModuleImports;
+}
+
+// A DNS query for `name`'s records of `type` (1: A, 28: AAAA).
+export function query(id: number, name: string, type: number): Uint8Array {
+  const labels = name
+    .split('.')
+    .filter(Boolean)
+    .map((label) => new TextEncoder().encode(label));
+  const out = new Uint8Array(12 + labels.reduce((n, label) => n + label.length + 1, 0) + 5);
+  out.set([id >> 8, id & 255, 1, 0, 0, 1]);
+  let at = 12;
+  for (const label of labels) {
+    out[at++] = label.length;
+    out.set(label, at);
+    at += label.length;
+  }
+  out.set([0, 0, type, 0, 1], at);
+  return out;
+}
+
+// The A and AAAA records of a DNS answer.
+export function answers(message: Uint8Array): Address[] {
+  if (message.length < 12 || (message[3] & 15) !== 0) return [];
+  const count = (at: number) => (message[at] << 8) | message[at + 1];
+  // Past a name: its labels, or a pointer (two bytes) that ends it.
+  const skip = (at: number) => {
+    while (at < message.length) {
+      if (message[at] === 0) return at + 1;
+      if (message[at] >= 0xc0) return at + 2;
+      at += message[at] + 1;
+    }
+    return at;
+  };
+  let at = 12;
+  for (let i = count(4); i > 0; i--) at = skip(at) + 4;
+  const found: Address[] = [];
+  for (let i = count(6); i > 0 && at < message.length; i--) {
+    at = skip(at);
+    const type = count(at);
+    const length = count(at + 8);
+    const data = message.subarray(at + 10, at + 10 + length);
+    if (type === 1 && length === 4)
+      found.push({ family: 4, address: addressText(4, data), port: 0 });
+    if (type === 28 && length === 16) {
+      const bytes = new Uint8Array(16);
+      bytes.set(data);
+      found.push({ family: 6, address: addressText(6, bytes), port: 0 });
+    }
+    at += 10 + length;
+  }
+  return found;
+}
+
+// `name`'s addresses from the page's DNS (UDP to 127.0.0.53:53, as a
+// node's resolver asks): IPv4 first, within 5 s.
+async function lookup(wasi: WASI, name: string): Promise<Address[]> {
+  const network = wasi.network;
+  const port = network.udpBind(0);
+  if (!port) return [];
+  let wake = () => {};
+  port.notify = () => wake();
+  const ids = [1, 28].map((type) => {
+    const id = Math.floor(Math.random() * 65536);
+    network.udpSend(port.port, '127.0.0.53', 53, query(id, name, type));
+    return id;
+  });
+  const replies = new Map<number, Address[]>();
+  const deadline = Date.now() + 5000;
+  try {
+    while (replies.size < ids.length && Date.now() < deadline) {
+      for (const datagram of port.queue.splice(0)) {
+        const id = (datagram.bytes[0] << 8) | datagram.bytes[1];
+        if (ids.includes(id)) replies.set(id, answers(datagram.bytes));
+      }
+      if (replies.size === ids.length) break;
+      const waits: Promise<unknown>[] = [
+        new Promise<void>((resolve) => (wake = resolve)),
+        wasi.rest(),
+        new Promise((resolve) => setTimeout(resolve, deadline - Date.now())),
+      ];
+      if (wasi.interrupt) waits.push(wasi.interrupt);
+      await wasi.suspended(Promise.race(waits));
+      wasi.pump();
+    }
+  } finally {
+    port.notify = null;
+    network.udpUnbind(port.port);
+  }
+  return ids.flatMap((id) => replies.get(id) ?? []);
 }
 
 // /etc/hosts of the program's tree: [address, names].
@@ -321,6 +510,21 @@ export function readSocket(
   buffers: [number, number][],
   peek = false,
 ): { errno: number; total: number } {
+  if (socket.datagram) {
+    // One datagram, as much as fits (the rest of it dropped).
+    if (!socket.udp && !socket.bindUdp(0)) return { errno: E.ADDRINUSE, total: 0 };
+    const queue = socket.udp!.queue;
+    if (!queue.length)
+      return { errno: socket.nonblocking ? E.AGAIN : wasi.block(waiting(wasi, socket)), total: 0 };
+    const bytes = (peek ? queue[0] : queue.shift()!).bytes;
+    let at = 0;
+    for (const [ptr, len] of buffers) {
+      const part = bytes.subarray(at, at + len);
+      wasi.bytes(ptr, part.length).set(part);
+      at += part.length;
+    }
+    return { errno: E.SUCCESS, total: at };
+  }
   const endpoint = socket.endpoint;
   if (!endpoint) return { errno: socket.listener ? E.INVAL : E.NOTCONN, total: 0 };
   if (endpoint.status < 0) return { errno: -endpoint.status, total: 0 };
@@ -347,6 +551,20 @@ export function writeSocket(
   socket: Socket,
   buffers: [number, number][],
 ): { errno: number; total: number } {
+  if (socket.datagram) {
+    // One datagram of all of them, to the peer.
+    const to = socket.peer;
+    if (!to || !socket.udp) return { errno: E.NOTCONN, total: 0 };
+    const parts = buffers.map(([ptr, len]) => wasi.bytes(ptr, len));
+    const bytes = new Uint8Array(parts.reduce((n, part) => n + part.length, 0));
+    let at = 0;
+    for (const part of parts) {
+      bytes.set(part, at);
+      at += part.length;
+    }
+    socket.network.udpSend(socket.udp.port, to.address, to.port, bytes);
+    return { errno: E.SUCCESS, total: bytes.length };
+  }
   const endpoint = socket.endpoint;
   if (!endpoint) return { errno: E.NOTCONN, total: 0 };
   if (endpoint.status < 0) return { errno: -endpoint.status, total: 0 };

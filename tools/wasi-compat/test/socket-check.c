@@ -3,7 +3,8 @@
 
    socket-check            a listener and a connection of its own
    socket-check get PORT   GET / from localhost:PORT, its status line
-   socket-check serve PORT answers requests on PORT until it is stopped */
+   socket-check serve PORT answers requests on PORT until it is stopped
+   socket-check udp-echo PORT sends each datagram on PORT back, upper-cased */
 #include <arpa/inet.h>
 #include <errno.h>
 #include <netdb.h>
@@ -98,7 +99,53 @@ static int self(void) {
   freeaddrinfo(found);
   CHECK("getaddrinfo unknown", getaddrinfo("no-such-host.invalid", "80", &hints, &found) == EAI_NONAME,
         "getaddrinfo");
+
+  /* UDP: two sockets of its own, by address and connected. */
+  int a = socket(AF_INET, SOCK_DGRAM, 0), b = socket(AF_INET, SOCK_DGRAM, 0);
+  struct sockaddr_in any = {.sin_family = AF_INET};
+  CHECK("udp bind", a >= 0 && b >= 0 && bind(b, (struct sockaddr *)&any, sizeof any) == 0, "bind");
+  struct sockaddr_in bat;
+  length = sizeof bat;
+  getsockname(b, (struct sockaddr *)&bat, &length);
+  inet_pton(AF_INET, "127.0.0.1", &bat.sin_addr);
+  CHECK("udp sendto", sendto(a, "hello", 5, 0, (struct sockaddr *)&bat, sizeof bat) == 5, "sendto");
+  struct sockaddr_in from;
+  length = sizeof from;
+  memset(buffer, 0, sizeof buffer);
+  CHECK("udp recvfrom",
+        recvfrom(b, buffer, sizeof buffer, 0, (struct sockaddr *)&from, &length) == 5 && !strcmp(buffer, "hello") &&
+          from.sin_family == AF_INET && ntohs(from.sin_port) > 0,
+        "got %s", buffer);
+  CHECK("udp connect", connect(b, (struct sockaddr *)&from, length) == 0, "connect");
+  CHECK("udp send", send(b, "back", 4, 0) == 4, "send");
+  memset(buffer, 0, sizeof buffer);
+  CHECK("udp recv", recv(a, buffer, sizeof buffer, 0) == 4 && !strcmp(buffer, "back"), "got %s", buffer);
+  int type = 0;
+  length = sizeof type;
+  CHECK("udp SO_TYPE", getsockopt(a, SOL_SOCKET, SO_TYPE, &type, &length) == 0 && type == SOCK_DGRAM, "%d", type);
+  close(a);
+  close(b);
   return failed;
+}
+
+static int udp_echo(const char *port) {
+  int s = socket(AF_INET, SOCK_DGRAM, 0);
+  struct sockaddr_in at = {.sin_family = AF_INET, .sin_port = htons(atoi(port))};
+  if (bind(s, (struct sockaddr *)&at, sizeof at)) {
+    printf("FAILED udp-echo: %s\n", strerror(errno));
+    return 1;
+  }
+  printf("echoing %s\n", port);
+  for (;;) {
+    char buffer[2048];
+    struct sockaddr_storage from;
+    socklen_t length = sizeof from;
+    ssize_t got = recvfrom(s, buffer, sizeof buffer, 0, (struct sockaddr *)&from, &length);
+    if (got < 0) return 1;
+    for (ssize_t i = 0; i < got; i++)
+      if (buffer[i] >= 'a' && buffer[i] <= 'z') buffer[i] -= 32;
+    sendto(s, buffer, got, 0, (struct sockaddr *)&from, length);
+  }
 }
 
 static int get(const char *port) {
@@ -153,5 +200,6 @@ int main(int argc, char **argv) {
   setvbuf(stdout, NULL, _IOLBF, 0);
   if (argc == 3 && !strcmp(argv[1], "get")) return get(argv[2]);
   if (argc == 3 && !strcmp(argv[1], "serve")) return serve(argv[2]);
+  if (argc == 3 && !strcmp(argv[1], "udp-echo")) return udp_echo(argv[2]);
   return self();
 }
