@@ -2,6 +2,7 @@
 // embedder (test/embed/index.html, serve.py --embedder-host) imports
 // embed.js from the apex, which frames embed.html, which runs a project
 // in its exec frame; the embedder frames the project's preview itself.
+import { existsSync } from 'node:fs';
 import type { Page } from '@playwright/test';
 import { expect, test } from './fixtures';
 import { PORT } from './helpers';
@@ -447,4 +448,60 @@ test('the ACP agent runs Claude Code through the Agent SDK, over pipes', async (
     new TextDecoder().decode(await window.sandbox.fs.read('/work/acp.txt')),
   );
   expect(written).toBe('from-acp 42\n');
+});
+
+// An app the embedder built natively (tests/embed-archive.sh: phx.new with
+// Tidewave, deps and _build), booted from its archive without the
+// playground's template; Tidewave's MCP over a raw connection.
+test('a Phoenix app from an archive boots, and Tidewave answers on it', async ({
+  page,
+  browserName,
+}) => {
+  test.skip(
+    !existsSync(new URL('../embed/archives/demo.tar.gz', import.meta.url)),
+    'needs tests/embed-archive.sh',
+  );
+  const took = await embedded(page, { archive: '/archives/demo.tar.gz' });
+  console.log(`${browserName}: create() from the archive in ${Math.round(took)} ms`);
+  expect(await page.evaluate(() => window.sandbox.root)).toBe('/work/demo');
+  const startedAt = Date.now();
+  await page.evaluate(() => {
+    const server = window.sandbox.spawn('mix phx.server');
+    window.embed.server = '';
+    const keep = (bytes: Uint8Array) => (window.embed.server += new TextDecoder().decode(bytes));
+    server.onStdout(keep);
+    server.onStderr(keep);
+  });
+  await page.waitForFunction(() => /Running DemoWeb.Endpoint/.test(window.embed.server), null, {
+    timeout: 240_000,
+  });
+  const log = await page.evaluate(() => window.embed.server as string);
+  console.log(
+    `${browserName}: the archive's Phoenix running ${Date.now() - startedAt} ms after spawn`,
+  );
+  // Compiled natively: nothing compiles again.
+  expect(log).not.toMatch(/Compiling \d+ files? \(\.ex\)/);
+  expect(await get(page, 4000, '/')).toMatch(/^HTTP\/1\.1 200/);
+  const config = await get(page, 4000, '/tidewave/config');
+  expect(config).toMatch(/^HTTP\/1\.1 200/);
+  expect(config).toContain('"project_name":"demo"');
+  // Tidewave's MCP: a raw POST (it refuses a request with an Origin).
+  const tools = await page.evaluate(async () => {
+    const stream = await window.sandbox.connect(4000);
+    const parts: Uint8Array[] = [];
+    const done = new Promise<void>((resolve) => {
+      stream.ondata = (bytes: Uint8Array) => parts.push(bytes);
+      stream.onclose = resolve;
+      stream.onend = resolve;
+    });
+    const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} });
+    stream.write(
+      `POST /tidewave/mcp HTTP/1.1\r\nhost: localhost:4000\r\ncontent-type: application/json\r\n` +
+        `accept: application/json, text/event-stream\r\ncontent-length: ${body.length}\r\nconnection: close\r\n\r\n${body}`,
+    );
+    await done;
+    return parts.map((part) => new TextDecoder().decode(part)).join('');
+  });
+  expect(tools).toMatch(/^HTTP\/1\.1 200/);
+  expect(tools).toContain('project_eval');
 });

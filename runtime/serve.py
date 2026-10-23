@@ -229,9 +229,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.send_header("Cross-Origin-Embedder-Policy", "require-corp")
         path = self.path.split("?")[0]
         if self.embedder():
-            # An embedder's own page, cross-origin isolated as it must be.
+            # An embedder's own page, cross-origin isolated as it must be;
+            # its files (an app's archive) fetched by the project's frame,
+            # another site: with CORS.
             self.send_header("Cross-Origin-Opener-Policy", "same-origin")
             self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+            self.send_header("Access-Control-Allow-Origin", "*")
         elif path == "/embed.html":
             # Framed by an embedder's page, another site, under its COEP;
             # by those the site names alone.

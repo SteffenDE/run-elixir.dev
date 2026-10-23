@@ -149,8 +149,11 @@ class Sandbox {
           'COEP require-corp, and its frame allow="cross-origin-isolated" (docs/embed.md)',
       );
     const source = options.project;
-    if ('archive' in source) throw new Error('projects from an archive are not supported yet');
-    const kind: WorkspaceKind = source.template === 'phoenix' ? 'phoenix' : 'empty';
+    // An archive's app over an empty project: its URL as the embedder's
+    // page resolves it (the exec frame fetches it: CORS).
+    const archive = 'archive' in source ? new URL(source.archive, this.embedder).href : null;
+    const kind: WorkspaceKind =
+      'template' in source && source.template === 'phoenix' ? 'phoenix' : 'empty';
     this.key = source.id ? await keyFor(source.id) : newId();
     this.root = kind === 'phoenix' ? PHOENIX_APP : '/work';
     this.env = { ...options.env };
@@ -174,7 +177,7 @@ class Sandbox {
         store = channel.port2;
       }
       this.emit('progress', { phase: 'files', text: 'Starting the files…' });
-      await exec.call<void>(
+      const started = await exec.call<{ archived: string[] }>(
         'start',
         [
           {
@@ -188,11 +191,16 @@ class Sandbox {
             runtime: RUNTIME,
             store,
             shared: null,
+            archive,
           } satisfies ExecStart,
         ],
         store ? [store] : [],
       );
       signal.throwIfAborted();
+      if (archive) {
+        if (!started.archived.length) throw new Error(`${archive}: no directory in it`);
+        this.root = started.archived[0];
+      }
       this.emit('progress', { phase: 'ready', text: 'Ready' });
       return { projectId: this.key, runtime: runtime!, root: this.root };
     } catch (error) {

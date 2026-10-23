@@ -73,6 +73,10 @@ export interface ExecStart {
   store: MessagePort | null;
   // /shared's store (the user's, every project's), if the project has it.
   shared?: MessagePort | null;
+  // An app to start with, as a gzipped tar's URL (an embedder's:
+  // docs/embed.md): its directories below /work, as a template's, over
+  // the Phoenix server's boot image (OTP's and Elixir's files it reads).
+  archive?: string | null;
 }
 
 // A shell's start (openShell).
@@ -557,12 +561,14 @@ const handlers = {
       runtime: new URL(options.runtime, location.origin).href,
     };
     setup = setupOf(options.kind);
+    if (options.archive) setup = { ...setup, boots: setupOf('phoenix').boots };
     await loadSite();
     files = new Files({
       base: start.build,
       runtime: start.runtime,
       boots: setup.boots,
       template: setup.template,
+      archive: options.archive ?? null,
       storePort: options.store,
       sharedPort: options.shared ?? null,
       onkept: (records) =>
@@ -590,6 +596,8 @@ const handlers = {
       chosenPort = port;
       updateListening();
     };
+    // Where the project's app is: the archive's (its first directory).
+    return { archived: files.archived.map((name) => `/work/${name}`) };
   },
 
   // A shared project's changes, over this project's template.
