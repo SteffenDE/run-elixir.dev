@@ -1,0 +1,544 @@
+diff -ruN orig/Cargo.toml native-tls-0.2.18/Cargo.toml
+--- a/Cargo.toml	2026-10-23 08:19:29.423143478 +0000
++++ b/Cargo.toml	2026-10-23 08:19:29.428143663 +0000
+@@ -66,18 +66,29 @@
+ [dev-dependencies.test-cert-gen]
+ version = "0.9"
+ 
+-[target.'cfg(not(any(target_os = "windows", target_vendor = "apple")))'.dependencies.log]
++[target.'cfg(not(any(target_os = "windows", target_vendor = "apple", target_os = "wasi")))'.dependencies.log]
+ version = "0.4.27"
+ 
+-[target.'cfg(not(any(target_os = "windows", target_vendor = "apple")))'.dependencies.openssl]
++[target.'cfg(not(any(target_os = "windows", target_vendor = "apple", target_os = "wasi")))'.dependencies.openssl]
+ version = "0.10.75"
+ 
+-[target.'cfg(not(any(target_os = "windows", target_vendor = "apple")))'.dependencies.openssl-probe]
++[target.'cfg(not(any(target_os = "windows", target_vendor = "apple", target_os = "wasi")))'.dependencies.openssl-probe]
+ version = "0.2.1"
+ 
+-[target.'cfg(not(any(target_os = "windows", target_vendor = "apple")))'.dependencies.openssl-sys]
++[target.'cfg(not(any(target_os = "windows", target_vendor = "apple", target_os = "wasi")))'.dependencies.openssl-sys]
+ version = "0.9.111"
+ 
++[target.'cfg(target_os = "wasi")'.dependencies.log]
++version = "0.4.27"
++
++[target.'cfg(target_os = "wasi")'.dependencies.rustls]
++version = "0.23.31"
++default-features = false
++features = ["ring", "std", "tls12", "logging"]
++
++[target.'cfg(target_os = "wasi")'.dependencies.webpki-roots]
++version = "1"
++
+ [target.'cfg(target_os = "macos")'.dependencies.tempfile]
+ version = "3.1.0"
+ 
+diff -ruN orig/src/imp/rustls.rs native-tls-0.2.18/src/imp/rustls.rs
+--- a/src/imp/rustls.rs	1970-01-01 00:00:00.000000000 +0000
++++ b/src/imp/rustls.rs	2026-10-23 08:21:34.549411856 +0000
+@@ -0,0 +1,489 @@
++//! rustls (over ring) for WASI, where there is no OpenSSL: the playground's
++//! (run-elixir's tools/rust-wasi). Roots are webpki-roots' (Mozilla's), and
++//! SSL_CERT_FILE's when it is set; PKCS#12 identities and
++//! tls_server_end_point are not supported.
++
++use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
++use rustls::client::WebPkiServerVerifier;
++use rustls::crypto::{verify_tls12_signature, verify_tls13_signature, CryptoProvider};
++use rustls::pki_types::pem::PemObject;
++use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
++use rustls::{
++    CertificateError, ClientConfig, ClientConnection, Connection, DigitallySignedStruct,
++    RootCertStore, ServerConfig, ServerConnection, SignatureScheme, SupportedProtocolVersion,
++};
++use std::sync::Arc;
++use std::{error, fmt, io};
++
++use crate::{Protocol, TlsAcceptorBuilder, TlsConnectorBuilder};
++use log::debug;
++
++#[derive(Debug)]
++pub enum Error {
++    Tls(rustls::Error),
++    Io(io::Error),
++    Pem(rustls::pki_types::pem::Error),
++    EmptyChain,
++    NotPkcs8,
++    Pkcs12,
++    NoProtocols,
++}
++
++impl error::Error for Error {
++    fn source(&self) -> Option<&(dyn error::Error + 'static)> {
++        match self {
++            Error::Tls(e) => Some(e),
++            Error::Io(e) => Some(e),
++            _ => None,
++        }
++    }
++}
++
++impl fmt::Display for Error {
++    fn fmt(&self, fmt: &mut fmt::Formatter) -> fmt::Result {
++        match self {
++            Error::Tls(e) => fmt::Display::fmt(e, fmt),
++            Error::Io(e) => fmt::Display::fmt(e, fmt),
++            Error::Pem(e) => write!(fmt, "{:?}", e),
++            Error::EmptyChain => write!(
++                fmt,
++                "at least one certificate must be provided to create an identity"
++            ),
++            Error::NotPkcs8 => write!(fmt, "expected PKCS#8 PEM"),
++            Error::Pkcs12 => write!(fmt, "PKCS#12 identities are not supported on WASI"),
++            Error::NoProtocols => write!(fmt, "no TLS version between the minimum and maximum"),
++        }
++    }
++}
++
++impl From<rustls::Error> for Error {
++    fn from(err: rustls::Error) -> Error {
++        Error::Tls(err)
++    }
++}
++
++impl From<rustls::pki_types::pem::Error> for Error {
++    fn from(err: rustls::pki_types::pem::Error) -> Error {
++        Error::Pem(err)
++    }
++}
++
++// rustls's errors come back from its I/O as io::Error's InvalidData.
++impl From<io::Error> for Error {
++    fn from(err: io::Error) -> Error {
++        match err.get_ref().and_then(|e| e.downcast_ref::<rustls::Error>()) {
++            Some(e) => Error::Tls(e.clone()),
++            None => Error::Io(err),
++        }
++    }
++}
++
++fn provider() -> Arc<CryptoProvider> {
++    Arc::new(rustls::crypto::ring::default_provider())
++}
++
++// rustls has TLS 1.2 and 1.3: those of them from min to max.
++fn versions(
++    min: Option<Protocol>,
++    max: Option<Protocol>,
++) -> Result<Vec<&'static SupportedProtocolVersion>, Error> {
++    fn rank(p: Protocol) -> u8 {
++        match p {
++            Protocol::Sslv3 => 0,
++            Protocol::Tlsv10 => 1,
++            Protocol::Tlsv11 => 2,
++            Protocol::Tlsv12 => 3,
++            Protocol::Tlsv13 => 4,
++        }
++    }
++    let (min, max) = (min.map_or(0, rank), max.map_or(4, rank));
++    let chosen: Vec<_> = [(3, &rustls::version::TLS12), (4, &rustls::version::TLS13)]
++        .into_iter()
++        .filter(|(r, _)| (min..=max).contains(r))
++        .map(|(_, v)| v)
++        .collect();
++    if chosen.is_empty() {
++        return Err(Error::NoProtocols);
++    }
++    Ok(chosen)
++}
++
++#[derive(Clone)]
++pub struct Identity {
++    chain: Vec<CertificateDer<'static>>,
++    key: Arc<PrivateKeyDer<'static>>,
++}
++
++impl Identity {
++    pub fn from_pkcs12(_buf: &[u8], _pass: &str) -> Result<Identity, Error> {
++        Err(Error::Pkcs12)
++    }
++
++    pub fn from_pkcs8(buf: &[u8], key: &[u8]) -> Result<Identity, Error> {
++        if !key.starts_with(b"-----BEGIN PRIVATE KEY-----") {
++            return Err(Error::NotPkcs8);
++        }
++        let key = PrivateKeyDer::from_pem_slice(key)?;
++        let chain = CertificateDer::pem_slice_iter(buf).collect::<Result<Vec<_>, _>>()?;
++        if chain.is_empty() {
++            return Err(Error::EmptyChain);
++        }
++        Ok(Identity { chain, key: Arc::new(key) })
++    }
++}
++
++#[derive(Clone)]
++pub struct Certificate(CertificateDer<'static>);
++
++impl Certificate {
++    pub fn from_der(buf: &[u8]) -> Result<Certificate, Error> {
++        Ok(Certificate(CertificateDer::from(buf.to_vec())))
++    }
++
++    pub fn from_pem(buf: &[u8]) -> Result<Certificate, Error> {
++        Ok(Certificate(CertificateDer::from_pem_slice(buf)?))
++    }
++
++    pub fn stack_from_pem(buf: &[u8]) -> Result<Vec<Certificate>, Error> {
++        Ok(CertificateDer::pem_slice_iter(buf)
++            .map(|c| c.map(Certificate))
++            .collect::<Result<_, _>>()?)
++    }
++
++    pub fn to_der(&self) -> Result<Vec<u8>, Error> {
++        Ok(self.0.to_vec())
++    }
++}
++
++trait ReadWrite: io::Read + io::Write {}
++impl<T: io::Read + io::Write> ReadWrite for T {}
++
++/// A connection and its stream, mid-handshake or after.
++struct Tls<S> {
++    conn: Connection,
++    stream: S,
++}
++
++impl<S: io::Read + io::Write> Tls<S> {
++    fn handshake(mut self) -> Result<TlsStream<S>, HandshakeError<S>> {
++        while self.conn.is_handshaking() || self.conn.wants_write() {
++            match self.conn.complete_io(&mut self.stream) {
++                Ok(_) => {}
++                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
++                    return Err(HandshakeError::WouldBlock(MidHandshakeTlsStream(self)))
++                }
++                Err(e) => return Err(HandshakeError::Failure(e.into())),
++            }
++        }
++        Ok(TlsStream(self))
++    }
++
++    // `f` with rustls's Stream over the connection, whichever side it is.
++    fn io<R>(&mut self, f: impl FnOnce(&mut dyn ReadWrite) -> R) -> R {
++        match &mut self.conn {
++            Connection::Client(c) => f(&mut rustls::Stream::new(c, &mut self.stream)),
++            Connection::Server(c) => f(&mut rustls::Stream::new(c, &mut self.stream)),
++        }
++    }
++}
++
++pub struct MidHandshakeTlsStream<S>(Tls<S>);
++
++impl<S> fmt::Debug for MidHandshakeTlsStream<S>
++where
++    S: fmt::Debug,
++{
++    fn fmt(&self, fmt: &mut fmt::Formatter) -> fmt::Result {
++        fmt.debug_struct("MidHandshakeTlsStream").field("stream", &self.0.stream).finish()
++    }
++}
++
++impl<S> MidHandshakeTlsStream<S> {
++    pub fn get_ref(&self) -> &S {
++        &self.0.stream
++    }
++
++    pub fn get_mut(&mut self) -> &mut S {
++        &mut self.0.stream
++    }
++}
++
++impl<S> MidHandshakeTlsStream<S>
++where
++    S: io::Read + io::Write,
++{
++    pub fn handshake(self) -> Result<TlsStream<S>, HandshakeError<S>> {
++        self.0.handshake()
++    }
++}
++
++pub enum HandshakeError<S> {
++    Failure(Error),
++    WouldBlock(MidHandshakeTlsStream<S>),
++}
++
++/// danger_accept_invalid_certs: any certificate, its signatures still checked.
++#[derive(Debug)]
++struct AnyCertificate(Arc<CryptoProvider>);
++
++impl ServerCertVerifier for AnyCertificate {
++    fn verify_server_cert(
++        &self,
++        _end_entity: &CertificateDer<'_>,
++        _intermediates: &[CertificateDer<'_>],
++        _server_name: &ServerName<'_>,
++        _ocsp: &[u8],
++        _now: UnixTime,
++    ) -> Result<ServerCertVerified, rustls::Error> {
++        Ok(ServerCertVerified::assertion())
++    }
++
++    fn verify_tls12_signature(
++        &self,
++        message: &[u8],
++        cert: &CertificateDer<'_>,
++        dss: &DigitallySignedStruct,
++    ) -> Result<HandshakeSignatureValid, rustls::Error> {
++        verify_tls12_signature(message, cert, dss, &self.0.signature_verification_algorithms)
++    }
++
++    fn verify_tls13_signature(
++        &self,
++        message: &[u8],
++        cert: &CertificateDer<'_>,
++        dss: &DigitallySignedStruct,
++    ) -> Result<HandshakeSignatureValid, rustls::Error> {
++        verify_tls13_signature(message, cert, dss, &self.0.signature_verification_algorithms)
++    }
++
++    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
++        self.0.signature_verification_algorithms.supported_schemes()
++    }
++}
++
++/// danger_accept_invalid_hostnames: the roots' verdict, but for the name.
++#[derive(Debug)]
++struct AnyName(Arc<WebPkiServerVerifier>);
++
++impl ServerCertVerifier for AnyName {
++    fn verify_server_cert(
++        &self,
++        end_entity: &CertificateDer<'_>,
++        intermediates: &[CertificateDer<'_>],
++        server_name: &ServerName<'_>,
++        ocsp: &[u8],
++        now: UnixTime,
++    ) -> Result<ServerCertVerified, rustls::Error> {
++        match self.0.verify_server_cert(end_entity, intermediates, server_name, ocsp, now) {
++            Err(rustls::Error::InvalidCertificate(
++                CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. },
++            )) => Ok(ServerCertVerified::assertion()),
++            other => other,
++        }
++    }
++
++    fn verify_tls12_signature(
++        &self,
++        message: &[u8],
++        cert: &CertificateDer<'_>,
++        dss: &DigitallySignedStruct,
++    ) -> Result<HandshakeSignatureValid, rustls::Error> {
++        self.0.verify_tls12_signature(message, cert, dss)
++    }
++
++    fn verify_tls13_signature(
++        &self,
++        message: &[u8],
++        cert: &CertificateDer<'_>,
++        dss: &DigitallySignedStruct,
++    ) -> Result<HandshakeSignatureValid, rustls::Error> {
++        self.0.verify_tls13_signature(message, cert, dss)
++    }
++
++    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
++        self.0.supported_verify_schemes()
++    }
++}
++
++#[derive(Clone)]
++pub struct TlsConnector {
++    config: Arc<ClientConfig>,
++    use_sni: bool,
++    accept_invalid_hostnames: bool,
++    accept_invalid_certs: bool,
++}
++
++impl TlsConnector {
++    pub fn new(builder: &TlsConnectorBuilder) -> Result<TlsConnector, Error> {
++        let provider = provider();
++        let mut roots = RootCertStore::empty();
++        if !builder.disable_built_in_roots {
++            roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
++            if let Some(file) = std::env::var_os("SSL_CERT_FILE") {
++                match std::fs::read(&file) {
++                    Ok(pem) => {
++                        let certs = CertificateDer::pem_slice_iter(&pem).filter_map(|c| c.ok());
++                        roots.add_parsable_certificates(certs);
++                    }
++                    Err(e) => debug!("SSL_CERT_FILE {:?}: {}", file, e),
++                }
++            }
++        }
++        for cert in &builder.root_certificates {
++            if let Err(err) = roots.add((cert.0).0.clone()) {
++                debug!("add_cert error: {:?}", err);
++            }
++        }
++
++        let versions = versions(builder.min_protocol, builder.max_protocol)?;
++        let config = ClientConfig::builder_with_provider(provider.clone())
++            .with_protocol_versions(&versions)?;
++        let config = if builder.accept_invalid_certs {
++            config
++                .dangerous()
++                .with_custom_certificate_verifier(Arc::new(AnyCertificate(provider.clone())))
++        } else if builder.accept_invalid_hostnames {
++            let verifier = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider)
++                .build()
++                .map_err(|e| Error::Tls(rustls::Error::General(e.to_string())))?;
++            config.dangerous().with_custom_certificate_verifier(Arc::new(AnyName(verifier)))
++        } else {
++            config.with_root_certificates(roots)
++        };
++        let mut config = match builder.identity {
++            Some(ref identity) => config
++                .with_client_auth_cert(identity.0.chain.clone(), identity.0.key.clone_key())?,
++            None => config.with_no_client_auth(),
++        };
++        config.enable_sni = builder.use_sni;
++        #[cfg(feature = "alpn")]
++        {
++            config.alpn_protocols = builder.alpn.iter().map(|p| p.as_bytes().to_vec()).collect();
++        }
++
++        Ok(TlsConnector {
++            config: Arc::new(config),
++            use_sni: builder.use_sni,
++            accept_invalid_hostnames: builder.accept_invalid_hostnames,
++            accept_invalid_certs: builder.accept_invalid_certs,
++        })
++    }
++
++    pub fn connect<S>(&self, domain: &str, stream: S) -> Result<TlsStream<S>, HandshakeError<S>>
++    where
++        S: io::Read + io::Write,
++    {
++        let name = ServerName::try_from(domain.to_owned())
++            .map_err(|e| HandshakeError::Failure(Error::Tls(rustls::Error::General(e.to_string()))))?;
++        let conn = ClientConnection::new(self.config.clone(), name)
++            .map_err(|e| HandshakeError::Failure(e.into()))?;
++        Tls { conn: conn.into(), stream }.handshake()
++    }
++}
++
++impl fmt::Debug for TlsConnector {
++    fn fmt(&self, fmt: &mut fmt::Formatter) -> fmt::Result {
++        fmt.debug_struct("TlsConnector")
++            .field("use_sni", &self.use_sni)
++            .field("accept_invalid_hostnames", &self.accept_invalid_hostnames)
++            .field("accept_invalid_certs", &self.accept_invalid_certs)
++            .finish()
++    }
++}
++
++#[derive(Clone)]
++pub struct TlsAcceptor(Arc<ServerConfig>);
++
++impl TlsAcceptor {
++    pub fn new(builder: &TlsAcceptorBuilder) -> Result<TlsAcceptor, Error> {
++        let versions = versions(builder.min_protocol, builder.max_protocol)?;
++        let identity = &builder.identity.0;
++        #[allow(unused_mut)]
++        let mut config = ServerConfig::builder_with_provider(provider())
++            .with_protocol_versions(&versions)?
++            .with_no_client_auth()
++            .with_single_cert(identity.chain.clone(), identity.key.clone_key())?;
++        #[cfg(feature = "alpn-accept")]
++        {
++            config.alpn_protocols =
++                builder.accept_alpn.iter().map(|p| p.as_bytes().to_vec()).collect();
++        }
++        Ok(TlsAcceptor(Arc::new(config)))
++    }
++
++    pub fn accept<S>(&self, stream: S) -> Result<TlsStream<S>, HandshakeError<S>>
++    where
++        S: io::Read + io::Write,
++    {
++        let conn = ServerConnection::new(self.0.clone()).map_err(|e| HandshakeError::Failure(e.into()))?;
++        Tls { conn: conn.into(), stream }.handshake()
++    }
++}
++
++pub struct TlsStream<S>(Tls<S>);
++
++impl<S: fmt::Debug> fmt::Debug for TlsStream<S> {
++    fn fmt(&self, fmt: &mut fmt::Formatter) -> fmt::Result {
++        fmt.debug_struct("TlsStream").field("stream", &self.0.stream).finish()
++    }
++}
++
++impl<S> TlsStream<S> {
++    pub fn get_ref(&self) -> &S {
++        &self.0.stream
++    }
++
++    pub fn get_mut(&mut self) -> &mut S {
++        &mut self.0.stream
++    }
++}
++
++impl<S: io::Read + io::Write> TlsStream<S> {
++    // rustls tells it only from process_new_packets, which needs &mut:
++    // none, as a read finds them anyway.
++    pub fn buffered_read_size(&self) -> Result<usize, Error> {
++        Ok(0)
++    }
++
++    pub fn peer_certificate(&self) -> Result<Option<Certificate>, Error> {
++        Ok(self
++            .0
++            .conn
++            .peer_certificates()
++            .and_then(|certs| certs.first())
++            .map(|cert| Certificate(cert.clone().into_owned())))
++    }
++
++    #[cfg(feature = "alpn")]
++    pub fn negotiated_alpn(&self) -> Result<Option<Vec<u8>>, Error> {
++        Ok(self.0.conn.alpn_protocol().map(|alpn| alpn.to_vec()))
++    }
++
++    pub fn tls_server_end_point(&self) -> Result<Option<Vec<u8>>, Error> {
++        Ok(None)
++    }
++
++    pub fn shutdown(&mut self) -> io::Result<()> {
++        self.0.conn.send_close_notify();
++        while self.0.conn.wants_write() {
++            self.0.conn.write_tls(&mut self.0.stream)?;
++        }
++        self.0.stream.flush()
++    }
++}
++
++impl<S: io::Read + io::Write> io::Read for TlsStream<S> {
++    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
++        self.0.io(|s| s.read(buf))
++    }
++}
++
++impl<S: io::Read + io::Write> io::Write for TlsStream<S> {
++    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
++        self.0.io(|s| s.write(buf))
++    }
++
++    fn flush(&mut self) -> io::Result<()> {
++        self.0.io(|s| s.flush())
++    }
++}
+diff -ruN orig/src/lib.rs native-tls-0.2.18/src/lib.rs
+--- a/src/lib.rs	2026-10-23 08:19:29.423143478 +0000
++++ b/src/lib.rs	2026-10-23 08:19:29.428143663 +0000
+@@ -103,8 +103,9 @@
+ 
+ #[cfg_attr(target_vendor = "apple", path = "imp/security_framework.rs")]
+ #[cfg_attr(target_os = "windows", path = "imp/schannel.rs")]
++#[cfg_attr(target_os = "wasi", path = "imp/rustls.rs")]
+ #[cfg_attr(
+-    not(any(target_vendor = "apple", target_os = "windows")),
++    not(any(target_vendor = "apple", target_os = "windows", target_os = "wasi")),
+     path = "imp/openssl.rs"
+ )]
+ mod imp;

@@ -15,6 +15,10 @@ name = "mio"
 version = "1.2.4"
 
 [[patch.unused]]
+name = "native-tls"
+version = "0.2.18"
+
+[[patch.unused]]
 name = "reqwest"
 version = "0.12.28"
 

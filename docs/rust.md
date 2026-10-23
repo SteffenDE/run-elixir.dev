@@ -1,7 +1,7 @@
 ---
 kind: design
 status: experiment
-last_updated: 2026-10-22
+last_updated: 2026-10-23
 ---
 
 # Rust programs for the playground
@@ -32,7 +32,10 @@ image (`rust:1.99`, for its rustup) at `/rustup`:
   `rustup toolchain link`.
 
 Other builds import the script: `cargo(source, args, cargo_home, build,
-env, mounts)` runs `cargo +playground ARGS` in the image, and
+env, mounts)` runs `cargo +playground ARGS` in the image, with wasi-sdk's
+clang as cc's for `wasm32-wasip1` (`CC_wasm32_wasip1`, for crates' C:
+ring's; wasi-sdk 33 copied out of its image to `target/rust-wasi/wasi-sdk`
+once and mounted at `/opt/wasi-sdk`), and
 `BUILD_STD` is what to add to build for WASI
 (`-Zbuild-std=std,panic_abort --target wasm32-wasip1`). A build's stamp
 includes the toolchain's (`stamp()`).
@@ -90,12 +93,22 @@ the patch was not used).
 | tokio 1.54.1 | `TcpStream::connect`, `TcpListener::bind` and names (`lookup_host`, `ToSocketAddrs` for strings) there too, a lookup resolved where it is asked: there is no thread for a blocking pool. `TcpSocket` and `UdpSocket` stay out. |
 | hyper-util 0.1.21 | No socket2 (which has no preview 1): `HttpConnector` connects by tokio's `TcpStream::connect`, without socket options; `GaiResolver` resolves in a task, not on the blocking pool. |
 | reqwest 0.12.28 | Its native client (hyper, tokio) rather than the browser's: `wasm32` means the browser only off WASI. |
+| native-tls 0.2.18 | A backend over rustls (ring) instead of OpenSSL (`src/imp/rustls.rs`), so `default-tls`, reqwest's default, builds: webpki-roots' roots and `SSL_CERT_FILE`'s, added roots, client identities (PKCS#8), ALPN, `danger_accept_invalid_certs` (signatures still checked) and `_hostnames`, TLS 1.2 and 1.3. No PKCS#12 identities, no `tls_server_end_point`, and `buffered_read_size` is 0. hyper-tls, tokio-native-tls and other native-tls users build with it. |
 
 So `reqwest::get("http://localhost:4000/")` on a `current_thread` runtime
 works (`tools/rust-wasi/test-async`, `async-check`). A connect blocks the
 program until it is open (std's: the host suspends it), which for the
-machine's own address is at once. Not tried: TLS (rustls, ring's C), and
-HTTP/2.
+machine's own address is at once.
+
+HTTPS works with either of reqwest's TLS: `rustls-tls` (rustls over
+ring, whose C wasi-sdk's clang builds) as it is, and `default-tls`
+through the native-tls patch, both trusting webpki-roots (Mozilla's; the
+playground has no system store). `async-check` checks both against a
+tokio-rustls server of its own: its certificate trusted, refused when
+no root signed it, and refused for another name. A server elsewhere is
+as reachable as its TCP is
+([runtime.md](runtime.md#sockets-for-wasi-programs-socketsts)): the
+project's, and the tailnet's. Not tried: HTTP/2.
 
 ## Running one
 
@@ -117,8 +130,10 @@ Firefox and WebKit.
 ## Not done
 
 - **More crates:** tar's `wasm32` code still fails when it sets
-  permissions (a patch for `crates/`), and TLS for reqwest (rustls with
-  ring's C, wasi-sdk's clang).
+  permissions (a patch for `crates/`). openssl-sys has no WASI: crates
+  that use OpenSSL itself rather than native-tls do not build.
+- **HTTPS to the internet:** needs TCP beyond the tailnet (the planned
+  relay); the certificates are checked already.
 - **Building in the playground:** `cargo` itself does not run there.
 - **Signals, `getpid`, process groups:** no host calls.
 - **The patch against a newer nightly:** each bump of `NIGHTLY` rebases

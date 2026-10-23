@@ -27,7 +27,8 @@ async function upload(page: Page, from: URL, to: string): Promise<void> {
 
 // Starts `line` in the background (its input not the terminal's, which a
 // background page program would take from the shell) and waits for
-// `ready` in what follows.
+// `ready` in what follows, and the prompt the shell draws again after it
+// (which `run` would otherwise count as its own).
 async function background(page: Page, line: string, ready: string): Promise<void> {
   const before = (await output(page)).length;
   await page.evaluate(
@@ -35,8 +36,15 @@ async function background(page: Page, line: string, ready: string): Promise<void
     line,
   );
   await expect
-    .poll(async () => (await output(page)).slice(before), { timeout: 60_000 })
-    .toContain(ready)
+    .poll(
+      async () => {
+        const after = (await output(page)).slice(before);
+        const at = after.indexOf(ready);
+        return at >= 0 && after.slice(at).trimEnd().endsWith('$');
+      },
+      { timeout: 60_000 },
+    )
+    .toBe(true)
     .catch(async (error) => {
       console.log('TAIL>>>' + (await output(page)).slice(-1200));
       throw error;
@@ -116,10 +124,15 @@ test("a Rust program's std connects to the project's servers and serves them", a
   await upload(page, C_CHECK, '/work/socket-check.wasm');
   await upload(page, ASYNC_CHECK, '/work/async-check.wasm');
 
-  // tokio's server and client of its own, and reqwest to it.
+  // tokio's server and client of its own, and reqwest to it: HTTP, and
+  // HTTPS with rustls and with native-tls (its certificate checked).
   const tokio = await run(page, './async-check.wasm');
   expect(tokio).not.toContain('FAILED');
-  for (const name of ['tokio bind', 'tokio connect', 'tokio timer', 'reqwest'])
+  const https = ['', ' untrusted', ' wrong name'].flatMap((check) => [
+    `reqwest https${check}`,
+    `reqwest https native-tls${check}`,
+  ]);
+  for (const name of ['tokio bind', 'tokio connect', 'tokio timer', 'reqwest', ...https])
     expect(tokio).toContain(`ok ${name}`);
 
   // A Node.js server, and a C program's (a neighbor in the same network).
