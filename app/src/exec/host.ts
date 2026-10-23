@@ -607,6 +607,9 @@ const handlers = {
   // The shared files, for the IDE (the tree, the editor, search, tests).
   list: (path: string, skip: string[]) => running().list(path, skip),
   stat: (path: string) => (files ? files.stat(path) : null),
+  // POSIX's shapes (embed.html's fs), with their error codes.
+  lstat: (path: string) => running().lstat(path),
+  readdir: (path: string) => running().readdir(path),
   // git for the IDE itself (runtime/git.ts), not a node's: its output whole.
   async git(args: string[], options: GitOptions = {}) {
     if (!files || !start) throw new Error('no project');
@@ -677,10 +680,10 @@ const handlers = {
   // A command for embed.html's embedder (SpawnStart), as id `id`.
   spawn(id: number, { line, cwd, env, tty }: SpawnStart) {
     if (!files || !start) throw new Error('the playground is not running');
-    let ended = false;
+    let over = false;
     const end = (code: number) => {
-      if (ended) return;
-      ended = true;
+      if (over) return;
+      over = true;
       node.stop();
       nodes.delete(node);
       spawns.delete(id);
@@ -754,7 +757,7 @@ const handlers = {
       carry(script.listener.connect(port), through);
       return true;
     }
-    for (const node of [...shells.values(), ...[...spawns.values()].map(({ node }) => node)])
+    for (const node of [...shells.values(), ...[...spawns.values()].map((each) => each.node)])
       if (node.serving.has(port)) {
         carry(node.connect(port), through);
         return true;
