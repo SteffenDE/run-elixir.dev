@@ -580,3 +580,91 @@ test("a kept project's files, and ~/.claude, are there again after a reload", as
   );
   console.log(`${browserName}: warm Phoenix running ${Date.now() - startedAt} ms after spawn`);
 });
+
+// npx's package and a project's lock after a reload: npm's tree from the
+// lock and the kept tarballs, the registry asked only for what is new.
+test("after a reload, npx and npm install take a kept project's packages without the registry", async ({
+  page,
+  context,
+  browserName,
+}) => {
+  test.setTimeout(600_000);
+  const registry: string[] = [];
+  await context.route('https://registry.npmjs.org/**', (route) => {
+    registry.push(route.request().url());
+    return route.continue();
+  });
+  const metadata = () => registry.filter((url) => !url.includes('/-/'));
+  const project = { id: 'npm-kept', template: 'empty' };
+  const acp = 'npx -y @agentclientprotocol/claude-agent-acp@0.85.1 --version';
+  const npm = (command: string) => run(page, command, { cwd: '/work/app' });
+
+  await embedded(page, project, { persist: true });
+  expect(await run(page, acp)).toMatchObject({ stdout: '0.85.1\n', code: 0 });
+  await page.evaluate(() => window.sandbox.fs.write('/work/app/package.json', '{}\n'));
+  expect((await npm('npm install ms@2.1.3 cowsay@1.6.0')).code).toBe(0);
+  console.log(
+    `${browserName}: cold, ${metadata().length} metadata and ${registry.length - metadata().length} tarball requests`,
+  );
+  await page.evaluate(() => window.sandbox.shutdown());
+
+  await embedded(page, project, { persist: true });
+  registry.length = 0;
+  expect(await run(page, acp)).toMatchObject({ stdout: '0.85.1\n', code: 0 });
+  console.log(`${browserName}: npx after a reload, ${registry.length} registry requests`);
+  expect(registry).toEqual([]);
+  expect(await npm('npm install')).toMatchObject({ code: 0 });
+  expect(registry).toEqual([]);
+  expect((await npm('npm install picocolors@1.1.1')).code).toBe(0);
+  expect(metadata().map((url) => url.slice(27))).toEqual(['picocolors']);
+  expect(
+    (await npm("node -p \"require('ms')('1h') + require('picocolors').red('!')\"")).stdout,
+  ).toContain('3600000');
+});
+
+// A child that inherits a terminal's stdio has the terminal: isTTY, its
+// size and SIGWINCH, raw keys straight to it (claude-agent-acp --cli runs
+// Claude Code so).
+test('a child with stdio inherit has the terminal', async ({ page }) => {
+  await embedded(page, { template: 'empty' });
+  const child = [
+    "const s = process.stdout; console.log('tty', process.stdin.isTTY, s.isTTY, process.stderr.isTTY, s.columns, s.rows)",
+    "s.on('resize', () => console.log('resized', s.columns, s.rows))",
+    'process.stdin.setRawMode(true)',
+    "process.stdin.once('data', (d) => { console.log('key', JSON.stringify(String(d))); process.exit(3) })",
+    "console.log('raw')",
+  ].join('; ');
+  const parent = `require('child_process').spawn(process.execPath, ['-e', ${JSON.stringify(child)}], { stdio: 'inherit' }).on('exit', (c) => console.log('child exited', c, process.stdin.isRaw))`;
+  const result = await page.evaluate(async (script) => {
+    const process = window.sandbox.spawn(['node', '-e', script], { tty: { cols: 100, rows: 30 } });
+    let out = '';
+    process.onStdout((bytes: Uint8Array) => (out += new TextDecoder().decode(bytes)));
+    const seen = (text: string) =>
+      new Promise<void>((resolve, reject) => {
+        const until = Date.now() + 60_000;
+        const check = () =>
+          out.includes(text)
+            ? resolve()
+            : Date.now() > until
+              ? reject(new Error(`not seen: ${text} in ${JSON.stringify(out)}`))
+              : setTimeout(check, 20);
+        check();
+      });
+    await seen('raw');
+    process.resize(120, 40);
+    await seen('resized');
+    // One key, no Enter: raw, so it reaches the child as it is.
+    process.write('q');
+    await seen('child exited');
+    const code = await process.exited;
+    return { out, code };
+  }, parent);
+  // (console.log colours its values on a tty.)
+  // oxlint-disable-next-line no-control-regex
+  const out = result.out.replace(/\x1b\[\d+m/g, '');
+  expect(out).toContain('tty true true true 100 30\r\n');
+  expect(out).toContain('resized 120 40\r\n');
+  expect(out).toContain('key "q"\r\n');
+  expect(out).toContain('child exited 3 false\r\n');
+  expect(result.code).toBe(0);
+});
