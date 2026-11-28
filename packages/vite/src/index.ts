@@ -42,7 +42,7 @@ export interface Options {
   // Packages that are not installed, by directory (a template package of
   // the site's own, say): laid out as the installed ones are.
   packages?: string[];
-  // The Elixir builds the site runs (elixir('1.20.4-otp-29')), as
+  // The Elixir builds the site runs (elixir('1.20.5-otp-29')), as
   // builds.hex.pm names them: by default the site's package.json's
   // `elixirPlayground.elixir` (siteElixir), else the elixir package's
   // default.

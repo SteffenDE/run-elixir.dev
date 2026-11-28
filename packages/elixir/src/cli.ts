@@ -7,7 +7,7 @@
 //
 //   npx @elixir-playground/elixir prepare [BUILD] --otp DIR --into DIR [--archive NAME@VERSION…] [--untested] [--force]
 //
-// BUILD is builds.hex.pm's name (1.20.4-otp-29; default: the package's
+// BUILD is builds.hex.pm's name (1.20.5-otp-29; default: the package's
 // default); --otp an installed otp package; --into the elixir package's
 // directory as the site serves it (/npm/@elixir-playground/elixir@VERSION/);
 // --archive a Mix archive from Hex besides Hex (phx_new@1.8.16), each.
@@ -26,7 +26,7 @@ const USAGE = `usage: elixir-playground-elixir [--version BUILD] [--otp DIR] [--
 
 BUILD: an Elixir build as builds.hex.pm names it; by default those the
   package.json here names (elixirPlayground.elixir.builds), else ${DEFAULT}.
---otp: an installed otp package (node_modules/@elixir-playground/otp-29.1.2).
+--otp: an installed otp package (node_modules/@elixir-playground/otp-29.1.3).
 --into: the elixir package's directory as the site serves it.
 --archive: a Mix archive from Hex besides Hex itself (phx_new@1.8.16), each.`;
 

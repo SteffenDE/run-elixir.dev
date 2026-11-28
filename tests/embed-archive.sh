@@ -21,9 +21,9 @@
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(dirname "$here")
-otp=29.1.2
-elixir=1.20.4
-image=hexpm/elixir:$elixir-erlang-$otp-debian-bookworm-20261020
+otp=29.1.3
+elixir=1.20.5
+image=hexpm/elixir:$elixir-erlang-$otp-debian-bookworm-20261123
 work=$root/target/embed-archive
 out=$root/app/test/embedder/archives
 rm -rf "$work"

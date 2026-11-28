@@ -12,8 +12,8 @@ Forgejo runner and makes it live on the server as a new release
 
 1. **Build** (`build-site.sh`): the NIF libraries, brush, command-line tools,
    Tailscale and TLS WebAssembly modules, then the site with
-   the Emscripten BEAM (emsdk 6.0.2 at `~/emsdk`, mise's Erlang 29.1.2 and
-   Elixir 1.20.4), with `PLAYGROUND_DOMAIN` and `PLAYGROUND_USERCONTENT`
+   the Emscripten BEAM (emsdk 6.0.2 at `~/emsdk`, mise's Erlang 29.1.3 and
+   Elixir 1.20.5), with `PLAYGROUND_DOMAIN` and `PLAYGROUND_USERCONTENT`
    from the repository's variables.
 2. **Upload** (`upload.sh SITE user@host`): the server seeds
    `releases/RID.partial` with the live release's files, hard-linked, and

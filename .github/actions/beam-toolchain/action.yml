@@ -8,10 +8,10 @@ description: Erlang, Elixir, emsdk and autoconf for beam/build.sh and runtime/bu
 inputs:
   otp-version:
     description: The host's Erlang/OTP
-    default: 29.1.2
+    default: 29.1.3
   elixir-version:
     description: The host's Elixir
-    default: 1.20.4
+    default: 1.20.5
   emsdk-version:
     description: emsdk, as beam/README.md pins it
     default: 6.0.2

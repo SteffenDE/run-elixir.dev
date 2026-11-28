@@ -84,7 +84,7 @@ export interface Playground {
 }
 
 // A package's files in the nodes' tree (fs format 3), below `root` (an
-// absolute path the package chooses: /opt/otp/29.1.2, /usr/libexec/git-core):
+// absolute path the package chooses: /opt/otp/29.1.3, /usr/libexec/git-core):
 // `manifest` lists them relative to it, [path, size, mtime, bundle]
 // (wasi/fs.ts Manifest), each `bundle` one of the package's `count` tars
 // in `bundles` (N.tar). `version`: a digest of the files' paths and bytes.

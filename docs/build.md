@@ -31,11 +31,11 @@ files make the same package directory across builds.
 
 ## Requirements
 
-- **emsdk 6.0.2** at `~/emsdk`, autoconf, and the host's Erlang 29.1.2
-  and Elixir 1.20.4, which build the BEAM and the template
+- **emsdk 6.0.2** at `~/emsdk`, autoconf, and the host's Erlang 29.1.3
+  and Elixir 1.20.5, which build the BEAM and the template
   ([`../beam/README.md`](../beam/README.md#build)). The host's Elixir
   must be the version of the site's Elixir build (`ELIXIR_BUILD`,
-  `packages/elixir/src/builds.ts`'s default: `1.20.4-otp-29`), and its
+  `packages/elixir/src/builds.ts`'s default: `1.20.5-otp-29`), and its
   OTP major the build's. Missing Hex, phx_new 1.8.16 and rebar3 in the
   host's `~/.mix` are installed (`host_mix`); they make only the
   template.
@@ -111,11 +111,11 @@ target/site/
                                  frames/ (the usercontent domain's frames); root/ (sw.js
                                  and the bridge's bootstrap, bridge.html, which only
                                  _usercontent/ serves: frames.md)
-    otp-29.1.2@…/              beam.mjs, beam.emu.mjs (the emulator's loader and its
+    otp-29.1.3@…/              beam.mjs, beam.emu.mjs (the emulator's loader and its
                                  threads'), beam.wasm (5.2 MB); fs/ (OTP's applications);
                                  node.js and erl.js (erl under Node.js)
     elixir@…/                  index.js (elixir(BUILD, { archives })), hex.js, prepare.js,
-                                 cli.js; versions/1.20.4-otp-29/ (fs.json and fs/: Elixir,
+                                 cli.js; versions/1.20.5-otp-29/ (fs.json and fs/: Elixir,
                                  IEx, Mix, ExUnit, rebar3, Elixir's scripts; archives/hex/
                                  and archives/phx_new-1.8.16/, a layer each), not published
     nodejs@…/                  workers/ (nodejs.js and chunks/: the worker program
@@ -177,10 +177,10 @@ needs them.
 
 The filesystem holds:
 
-- `/opt/otp/29.1.2`: the `otp-X` package's layer, `target/otp`'s
+- `/opt/otp/29.1.3`: the `otp-X` package's layer, `target/otp`'s
   `bin/*.boot`, `releases/` and the applications a playground needs
   (`APPS` in `build.py`);
-- `/opt/elixir/1.20.4`: the elixir package's prepared layer: the
+- `/opt/elixir/1.20.5`: the elixir package's prepared layer: the
   release's applications (`elixir`, `eex`, `ex_unit`, `iex`, `logger`,
   `mix`) under `lib/`, `mix/rebar3`, and Elixir's scripts `bin/elixir`,
   `bin/elixirc`, `bin/iex` and `bin/mix` (its commands, linked from
@@ -324,8 +324,8 @@ For example:
 ```sh
 docker run --rm -i -e CWD=/work/playground -e HTTP=4000/ -e STOP_AFTER=20000 -e NO_EOF=1 \
   -v $PWD/target/node:/w:ro -v $PWD/target/site:/d:ro node:24 \
-  node /w/node.mjs /d -noshell -elixir_root /opt/elixir/1.20.4/lib -pa /opt/elixir/1.20.4/lib/elixir/ebin \
-  -user elixir -extra --no-halt +iex /opt/elixir/1.20.4/bin/mix phx.server </dev/null
+  node /w/node.mjs /d -noshell -elixir_root /opt/elixir/1.20.5/lib -pa /opt/elixir/1.20.5/lib/elixir/ebin \
+  -user elixir -extra --no-halt +iex /opt/elixir/1.20.5/bin/mix phx.server </dev/null
 ```
 
 The paths are the elixir package's layer root (`record_args` in

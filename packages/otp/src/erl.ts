@@ -2,7 +2,7 @@
 // An otp package's erl command (erl.js): erl on this OTP in this
 // terminal, or over a pipe.
 //
-//   npx @elixir-playground/otp-29.1.2 -noshell -eval 'io:format("hello~n"), halt().'
+//   npx @elixir-playground/otp-29.1.3 -noshell -eval 'io:format("hello~n"), halt().'
 //
 // The node's tree is its own: /work is empty, and what the node writes
 // stays in memory. MOUNT=VFSDIR:HOSTDIR (comma-separated) puts host

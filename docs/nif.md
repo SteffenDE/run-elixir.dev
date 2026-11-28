@@ -18,7 +18,7 @@ on the `rotp` branch.
 
 ## The erl_nif layer (`backend/nif/beamos_nif.c`)
 
-A NIF library is OTP's `erl_nif.h` (OTP 29.1.2's, in `backend/nif/include` with
+A NIF library is OTP's `erl_nif.h` (OTP 29.1.3's, in `backend/nif/include` with
 `include/erl_int_sizes_config.h` for wasm32), linked with `beamos_nif.o`
 into a WASI reactor. The layer implements the API over terms of its own:
 
@@ -64,7 +64,7 @@ A library depends on two things: the layer's protocol (its exports and the
 terms above) and the `erl_nif.h` it was compiled against. It does not link
 against `beam.wasm`. So a library's ABI is its own, written
 `LAYER-MAJOR.MINOR`: `1-2.18` is layer 1 (`BEAMOS_NIF_ABI` in
-`beamos_nif.c`) with OTP 29.1.2's `erl_nif.h` (`ERL_NIF_MAJOR_VERSION` 2,
+`beamos_nif.c`) with OTP 29.1.3's `erl_nif.h` (`ERL_NIF_MAJOR_VERSION` 2,
 `ERL_NIF_MINOR_VERSION` 18). A rebuilt BEAM (another emsdk, another
 patch) keeps the NIF ABI, and with it every library built so far.
 

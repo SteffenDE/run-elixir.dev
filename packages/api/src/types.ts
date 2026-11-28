@@ -13,7 +13,7 @@ export interface RuntimeVersions {
 }
 
 // A package as its module exports it (import otp from
-// '@elixir-playground/otp-29.1.2'): its package.json's name, version, peer
+// '@elixir-playground/otp-29.1.3'): its package.json's name, version, peer
 // dependencies and `playground` field, its files, and `base`, where they
 // are on the usercontent domain (/npm/@elixir-playground/NAME@VERSION/).
 export interface PackageDescriptor extends PackageEntry {

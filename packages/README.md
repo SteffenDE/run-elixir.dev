@@ -60,7 +60,7 @@ its descriptor (`index.js`, typed by `index.d.ts`), which `create()` takes as a 
 | `phoenix-template` | The playground's Phoenix app at `/work/playground` | `mix phx.new`, compiled in the node | No: the playground's own |
 | `tailscale` | `tailscale.wasm` and Go's `wasm_exec.js` | `tailscale/build.py` | No: the playground's own |
 
-`X` is the upstream version (`otp-29.1.2`, `elixir-1.20.4`).
+`X` is the upstream version (`otp-29.1.3`, `elixir-1.20.5`).
 
 ## Commands
 
