@@ -12,7 +12,7 @@ elixir package, and the tools it needs. npm's version ranges choose the
 newest builds that fit together:
 
 ```sh
-npm install @elixir-playground/api @elixir-playground/otp-29.1.2 \
+npm install @elixir-playground/api @elixir-playground/otp-29.1.3 \
   @elixir-playground/elixir @elixir-playground/standard \
   @elixir-playground/claude
 ```
@@ -22,13 +22,13 @@ and the embedder's page runs projects with them:
 
 ```js
 import { create } from '@elixir-playground/api';
-import otp from '@elixir-playground/otp-29.1.2';
+import otp from '@elixir-playground/otp-29.1.3';
 import { elixir } from '@elixir-playground/elixir';
 import standard from '@elixir-playground/standard';
 import claude from '@elixir-playground/claude';
 
 const sandbox = await create({
-  plugins: [otp, elixir('1.20.4-otp-29'), standard, claude],
+  plugins: [otp, elixir('1.20.5-otp-29'), standard, claude],
   project: { id: 'my-project', template: 'empty', persist: true },
 });
 ```
@@ -91,11 +91,11 @@ a plugin of its own (`tailscale/plugin.ts`).
 ## Versioning
 
 - **OTP's version is in the package name.** The package's own semver is
-  our build of it: `@elixir-playground/otp-29.1.2@3.1.4`. We compile OTP
+  our build of it: `@elixir-playground/otp-29.1.3@3.1.4`. We compile OTP
   to WebAssembly with our patches, so each OTP release is a package of
   its own.
 - **Elixir's version is an argument.** One `elixir` package serves every
-  Elixir: `elixir('1.20.4-otp-29')` names a build from builds.hex.pm, and
+  Elixir: `elixir('1.20.5-otp-29')` names a build from builds.hex.pm, and
   the package's semver is only our code's. `builds.ts` lists the builds
   the package was tested with. Up to elixir-X 2.0.0 the Elixir version
   was in the name (`@elixir-playground/elixir-1.20.4`): a runtime ABI
@@ -225,8 +225,8 @@ roots, and numbers the layers' bundles one after another in the
 manifest's order (`Site.tree`, `Site.bundle`), so a lazy file is
 `(source, bundle)` as before.
 
-- **OTP and Elixir carry their version in the path:** `/opt/otp/29.1.2`,
-  `/opt/elixir/1.20.4`, so that a project may one day install two side
+- **OTP and Elixir carry their version in the path:** `/opt/otp/29.1.3`,
+  `/opt/elixir/1.20.5`, so that a project may one day install two side
   by side. The tools go where their programs expect them: git's scripts
   at `/usr/libexec/git-core` (git.wasm's exec path), the CA bundle under
   `/etc/ssl`, the terminfo entry under `/usr/share/terminfo`; the
@@ -289,7 +289,7 @@ Every key is optional. A package sets the keys that describe it.
 | `elixir`, `requires.otp` | `elixir` (its descriptor) | Elixir's version, and the OTP range it runs on. `elixir(BUILD)` sets them; the package's `package.json` has neither. |
 | `template` | `phoenix-template` | `{ kind, id, label, otp, elixir, boot?, port? }`: the id is a digest of its files without its build; `boot` the recording its project unpacks beside the site's first (`boot-phoenix`), `port` the one its preview shows first (4000); `otp` and `elixir` are the pair it was compiled with. Its files are its fs layer's, at the layer's root. |
 | `fs` | packages with files in the nodes' tree | `{ format, root, manifest, bundles, count, version }`: its fs layer, and where it goes ([above](#fs-layers-fs-format-3)). |
-| `layer` | `elixir` (its descriptor) | The path of a layer's JSON below the package (`versions/1.20.4-otp-29/fs.json`): an `fs` field whose `manifest` and `bundles` are relative to that file. The site's build makes the layer. `create()` and the Node harness read it into `fs` (`packages/layer.ts`); a site manifest has `fs` only. |
+| `layer` | `elixir` (its descriptor) | The path of a layer's JSON below the package (`versions/1.20.5-otp-29/fs.json`): an `fs` field whose `manifest` and `bundles` are relative to that file. The site's build makes the layer. `create()` and the Node harness read it into `fs` (`packages/layer.ts`); a site manifest has `fs` only. |
 | `bin` | `elixir` | `{ name: file }`: its commands, files of its layer (relative to the root), linked from `/usr/bin/NAME`, each run as its `#!` line says ([below](#scripts-and-direct-programs)). |
 | `env` | `otp-X`, `elixir` | `{ NAME: file }`: variables every node gets, each a path of its layer (`"."` the root). |
 | `variables` | any | `{ NAME: value }`: variables every node gets with a value of their own: a string (the first package's), or `{ append }` (every package's, space-separated in the packages' order). |
@@ -313,12 +313,12 @@ From today's build:
 ```json
 "playground": {
   "abi": { "beam": 1 },
-  "otp": "29.1.2",
+  "otp": "29.1.3",
   "beamAbi": "a51ebfdb010b7d3e",
   "nifAbi": "1-2.18",
   "beam": { "loader": "beam.mjs", "wasm": "beam.wasm" },
   "env": { "ROOTDIR": "." },
-  "fs": { "format": 3, "root": "/opt/otp/29.1.2", "manifest": "fs/manifest.json", "bundles": "fs/bundles/", "count": 101, "version": "…" }
+  "fs": { "format": 3, "root": "/opt/otp/29.1.3", "manifest": "fs/manifest.json", "bundles": "fs/bundles/", "count": 101, "version": "…" }
 }
 ```
 
@@ -345,8 +345,8 @@ which `build.py` writes and the IDE turns into plugins
   "boot": {
     "base": "../boot/8736843503d5/",
     "images": ["boot", "boot-phoenix"],
-    "packages": { "@elixir-playground/otp-29.1.2": "1.0.0", "…": "…" },
-    "layers": { "@elixir-playground/otp-29.1.2": "4c1a…", "…": "…" }
+    "packages": { "@elixir-playground/otp-29.1.3": "1.0.0", "…": "…" },
+    "layers": { "@elixir-playground/otp-29.1.3": "4c1a…", "…": "…" }
   }
 }
 ```
@@ -459,14 +459,14 @@ Proposed beyond it:
 ## Elixir builds
 
 The elixir package holds no Elixir. Its descriptor names a precompiled
-release from builds.hex.pm by its build name (`1.20.4-otp-29`: Elixir
-1.20.4, compiled for OTP 29), and the site's build makes its fs layer.
+release from builds.hex.pm by its build name (`1.20.5-otp-29`: Elixir
+1.20.5, compiled for OTP 29), and the site's build makes its fs layer.
 Elixir has no native code, so the release that runs on any OTP 29 runs
 on the playground's.
 
 ```js
 import { elixir } from '@elixir-playground/elixir';
-create({ plugins: [otp, elixir('1.20.4-otp-29'), standard], … });
+create({ plugins: [otp, elixir('1.20.5-otp-29'), standard], … });
 ```
 
 `elixir(BUILD)` returns the descriptor and the Hex cache's plugin. The
@@ -546,7 +546,7 @@ Each otp package builds on it (`packages/otp`):
 
 - `node.js` exports `erl(args, options)`: erl on that OTP, with more
   packages after it.
-- `erl.js` is its `bin`: `npx @elixir-playground/otp-29.1.2 -noshell
+- `erl.js` is its `bin`: `npx @elixir-playground/otp-29.1.3 -noshell
   -eval '…'`, or an Erlang shell in the terminal (raw mode as the shell
   asks; Ctrl+C is the node's SIGINT). `MOUNT=VFSDIR:HOSTDIR` puts host
   directories in its tree.
@@ -555,7 +555,7 @@ The elixir package's command runs Elixir's commands the same way
 (`packages/elixir/src/run.ts`):
 
 ```sh
-npx -p @elixir-playground/otp-29.1.2 -p @elixir-playground/elixir \
+npx -p @elixir-playground/otp-29.1.3 -p @elixir-playground/elixir \
   elixir-playground-elixir --version 1.20.5-otp29 iex
 ```
 

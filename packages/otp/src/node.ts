@@ -1,7 +1,7 @@
 // An otp package's Node.js module (node.js): OTP's emulator under Node,
 // through the runtime's harness (@elixir-playground/runtime/harness).
 //
-//   import { erl } from '@elixir-playground/otp-29.1.2/node';
+//   import { erl } from '@elixir-playground/otp-29.1.3/node';
 //   const node = await erl(['-noshell', '-eval', 'io:format("~s~n", [erlang:system_info(otp_release)]), halt().']);
 //   node.end();
 //   const { status } = await node.done;

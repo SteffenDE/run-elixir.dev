@@ -285,7 +285,7 @@ def otp_files():
 
 def elixir_build():
     """The Elixir build the site runs, as builds.hex.pm names it
-    (1.20.4-otp-29): packages/elixir's default (builds.ts)."""
+    (1.20.5-otp-29): packages/elixir's default (builds.ts)."""
     with open(os.path.join(ROOT, "packages", "elixir", "src", "builds.ts")) as f:
         return re.search(r"BUILDS: Record<string, string> = \{\s*'([^']+)'", f.read()).group(1)
 
@@ -1128,7 +1128,7 @@ def descriptor_module(described, apex=None, builds=False):
     if builds:
         return ("// The package as create() takes it (@elixir-playground/api, docs/api.md),\n"
                 "// with its plugin: elixir(BUILD, { archives }) for an Elixir build as\n"
-                "// builds.hex.pm names it ('1.20.4-otp-29') and its Mix archives, whose\n"
+                "// builds.hex.pm names it ('1.20.5-otp-29') and its Mix archives, whose\n"
                 "// layers the site's build prepares (prepare.js); the default export is\n"
                 "// the package's default build.\n"
                 f"import plugin from './{apex}';\n"
@@ -1176,7 +1176,7 @@ export default plugins;
 # The elixir package's: elixir(BUILD), and its default build.
 ELIXIR_TYPES = """import type { Plugin } from '@elixir-playground/api';
 
-// An Elixir build as builds.hex.pm names it ('1.20.4-otp-29'): by default
+// An Elixir build as builds.hex.pm names it ('1.20.5-otp-29'): by default
 // the package's default. `archives`: Mix archives from Hex besides Hex
 // ({ phx_new: '1.8.16' }), which the site's build prepares with it.
 export declare const elixir: (build?: string, options?: { archives?: Record<string, string> }) => Plugin[];

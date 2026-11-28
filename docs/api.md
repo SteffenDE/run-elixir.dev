@@ -26,13 +26,13 @@ deployed.
 
 ```js
 import { create } from '@elixir-playground/api';
-import otp from '@elixir-playground/otp-29.1.2';
+import otp from '@elixir-playground/otp-29.1.3';
 import { elixir } from '@elixir-playground/elixir';
 import standard from '@elixir-playground/standard';
 import claude from '@elixir-playground/claude';
 
 const sandbox = await create({
-  plugins: [otp, elixir('1.20.4-otp-29'), standard, claude],  // the site's build prepares Elixir (below)
+  plugins: [otp, elixir('1.20.5-otp-29'), standard, claude],  // the site's build prepares Elixir (below)
   project: { id: 'my-project', template: 'empty', persist: true },  // or a template package, or { archive: url }
   // id: the caller's own name for it; the same name is the same project.
   // persist: keep /work, /home (~/.claude, ~/.npm) and Postgres; needs an id.
@@ -175,7 +175,7 @@ to the exec frame, which checks it again.
 ### Elixir
 
 The elixir package has no Elixir of its own. `elixir(BUILD)` names a
-precompiled release from builds.hex.pm (`'1.20.4-otp-29'`: Elixir 1.20.4
+precompiled release from builds.hex.pm (`'1.20.5-otp-29'`: Elixir 1.20.5
 for OTP 29), and `elixir()` (or the default export) the package's
 default. The site's build prepares each build it runs: it downloads the
 release and installs Hex and rebar3 for it with Mix on the installed otp
@@ -185,19 +185,19 @@ directory, as `versions/BUILD/` ([packages.md](packages.md#elixir-builds)).
 with `ERUNTIME` and names the file.
 
 - **With the Vite plugin**, name the builds: `elixirPlayground({ elixir:
-  { builds: ['1.20.4-otp-29'] } })`. By default it prepares the
+  { builds: ['1.20.5-otp-29'] } })`. By default it prepares the
   package's default build.
 - **Without it**, run the package's command after laying out the
   packages, with `--into` the elixir package's directory as the site
   serves it:
 
   ```sh
-  npx @elixir-playground/elixir prepare 1.20.4-otp-29 \
-    --otp node_modules/@elixir-playground/otp-29.1.2 \
+  npx @elixir-playground/elixir prepare 1.20.5-otp-29 \
+    --otp node_modules/@elixir-playground/otp-29.1.3 \
     --into public/npm/@elixir-playground/elixir@3.0.0
   ```
 
-**Mix archives** come the same way: `elixir('1.20.4-otp-29', { archives:
+**Mix archives** come the same way: `elixir('1.20.5-otp-29', { archives:
 { phx_new: '1.8.16' } })`, with the same `archives` in the plugin's
 `elixir` option (or `--archive phx_new@1.8.16`). Mix installs each from
 Hex with that Elixir when the site is built. Hex's archive is always
@@ -211,7 +211,7 @@ they are given none:
 
 ```json
 "elixirPlayground": {
-  "elixir": { "builds": ["1.20.4-otp-29"], "archives": { "phx_new": "1.8.16" } }
+  "elixir": { "builds": ["1.20.5-otp-29"], "archives": { "phx_new": "1.8.16" } }
 }
 ```
 
@@ -276,7 +276,7 @@ const sandbox = await create({
   `content`: `CONTENT/npm/@elixir-playground/NAME@VERSION/` for the
   published ones, and the runtime at `runtime`. With `content:
   'https://example.com/web/elixir-playground/'`, OTP's files are at
-  `https://example.com/web/elixir-playground/npm/@elixir-playground/otp-29.1.2@1.0.1/`.
+  `https://example.com/web/elixir-playground/npm/@elixir-playground/otp-29.1.3@1.0.1/`.
   A boot recording's `base` too, if given.
 - The api's apex worker, on the page's origin ([below](#the-apex-worker)).
 - An archive (`project.archive`) with CORS.

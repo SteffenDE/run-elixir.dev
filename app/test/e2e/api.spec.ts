@@ -16,8 +16,8 @@ test('an embedder runs a Phoenix project: files, commands, its server raw, its p
   console.log(`${browserName}: create() in ${Math.round(took)} ms`);
   expect(await page.evaluate(() => window.sandbox.root)).toBe('/work/playground');
   expect(await page.evaluate(() => window.sandbox.runtime)).toEqual({
-    otp: '29.1.2',
-    elixir: '1.20.4',
+    otp: '29.1.3',
+    elixir: '1.20.5',
   });
 
   // Files.
@@ -434,7 +434,7 @@ test('any site runs projects on the shared usercontent domain, with packages tha
       const load = async (name: string) => (await import(at(name))).default;
       const { create } = await import(at('api'));
       return create({
-        plugins: [await load('otp-29.1.2'), await load('elixir'), await load('shell')],
+        plugins: [await load('otp-29.1.3'), await load('elixir'), await load('shell')],
         project: { template: 'empty' },
         usercontent,
         runtime: `/npm/@elixir-playground/runtime@${versions.runtime}/`,
@@ -467,7 +467,7 @@ test('any site runs projects on the shared usercontent domain, with packages tha
       .catch((error: Error & { code?: string }) => `${error.code}: ${error.message}`);
   });
   expect(refused).toContain('ERUNTIME: ');
-  expect(refused).toContain('Elixir 1.20.4 needs OTP ^28.0.0, not 29.1.2');
+  expect(refused).toContain('Elixir 1.20.5 needs OTP ^28.0.0, not 29.1.3');
   console.log(`${browserName}: refused as it should`);
 });
 

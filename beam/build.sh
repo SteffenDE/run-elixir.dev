@@ -19,7 +19,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "${HERE}/.." && pwd)"
-OTP_TAG="${OTP_TAG:-OTP-29.1.2}"
+OTP_TAG="${OTP_TAG:-OTP-29.1.3}"
 MODE=debug
 JOBS="$(nproc)"
 OPT="${OPT:--Os}"

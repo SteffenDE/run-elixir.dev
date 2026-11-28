@@ -2,7 +2,7 @@
 // origin serves them (CONTENT, the shared usercontent domain beside it) and
 // the api's apex worker where its bundler put it: no usercontent.worker.
 import { create } from '@elixir-playground/api';
-import otp from '@elixir-playground/otp-29.1.2';
+import otp from '@elixir-playground/otp-29.1.3';
 import elixir from '@elixir-playground/elixir';
 import shell from '@elixir-playground/shell';
 

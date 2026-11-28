@@ -1,5 +1,5 @@
 // The elixir package's descriptors for a build (its index.js:
-// elixir('1.20.4-otp-29', { archives })): Elixir's version, the OTP it
+// elixir('1.20.5-otp-29', { archives })): Elixir's version, the OTP it
 // runs on, and its fs layer, and its Mix archives' layers, which the
 // site's build prepares below the package (prepare.ts) and create() reads
 // (playground.layer).
