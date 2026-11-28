@@ -134,14 +134,17 @@ def build(here, name, release, programs, configure=()):
         "make -s -j$(nproc) -f Makefile -f built-sources.mk built-sources >/dev/null\n"
         # A recursive tree (grep's, diffutils': lib/, src/) makes gnulib's
         # lib/ (gawk's support/; findutils' gl/lib/, then its own lib/)
-        # first, then each program in its directory; a flat one (sed's)
-        # each from the top.
+        # first, then each program in its directory, after that directory's
+        # own BUILT_SOURCES (diffutils' src/version.h, which objects include
+        # without depending on it); a flat one (sed's) each from the top.
         "for lib in gl/lib lib support; do\n"
         "  if [ -f $lib/Makefile ]; then make -s -j$(nproc) -C $lib >/dev/null; fi\n"
         "done\n"
         f"for program in {' '.join(programs.values())}; do\n"
         "  dir=${program%/*}\n"
-        "  if [ -f $dir/Makefile ]; then make -s -j$(nproc) -C $dir ${program##*/} >/dev/null\n"
+        "  if [ -f $dir/Makefile ]; then\n"
+        "    make -s -j$(nproc) -C $dir -f Makefile -f /src/built-sources.mk built-sources >/dev/null\n"
+        "    make -s -j$(nproc) -C $dir ${program##*/} >/dev/null\n"
         "  else make -s -j$(nproc) $program >/dev/null; fi\n"
         "done\n"
     )
