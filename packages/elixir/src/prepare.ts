@@ -5,7 +5,7 @@
 // otp package, under Node through the runtime's harness). No OTP or
 // Elixir on the machine is needed.
 //
-//   await prepare({ build: '1.20.4-otp-29', archives: { phx_new: '1.8.16' }, otp: 'node_modules/@elixir-playground/otp-29.1.2', into: 'public/npm/@elixir-playground/elixir@3.0.0' });
+//   await prepare({ build: '1.20.5-otp-29', archives: { phx_new: '1.8.16' }, otp: 'node_modules/@elixir-playground/otp-29.1.3', into: 'public/npm/@elixir-playground/elixir@3.0.0' });
 //
 // It writes versions/BUILD/ below `into`: fs.json (Elixir's layer, which
 // create() reads as the descriptor's `layer`) and fs/, archives/NAME/
