@@ -10,6 +10,9 @@
 #   activate RID            check it, make it live, check the site, purge
 #   rollback                the release before the live one, live again
 #   status                  the live release, its build and runtime
+#   backend SHA             the backend at SHA: run-elixir-backend deploy SHA,
+#                           as root (sudo -n; its header has the sudoers rule)
+#   backend-status          run-elixir-backend status
 #
 # Run by hand, the same as arguments. Its configuration is
 # /etc/playground-deploy.env (PLAYGROUND_DEPLOY_CONFIG):
@@ -312,5 +315,8 @@ case "${words[0]:-} ${#words[@]}" in
   "activate 2") activate "${words[1]}" ;;
   "rollback 1") rollback ;;
   "status 1") echo "live: $(live) (runtime $(runtime_of "$SITE/current"), site $(site_of "$SITE/current"))" ;;
+  # Not exec: sudo closes the lock's descriptor, so this process holds it.
+  "backend 2") sudo -n /usr/local/sbin/run-elixir-backend deploy "${words[1]}" ;;
+  "backend-status 1") sudo -n /usr/local/sbin/run-elixir-backend status ;;
   *) die "unknown command: ${words[*]:-}" ;;
 esac

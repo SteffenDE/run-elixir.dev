@@ -1,20 +1,23 @@
-# The playground site, built and deployed from the deploy branch
-# (docs/deploy.md). It runs on a self-hosted runner with the
-# host executor and the build's toolchain (Rust, mise's Erlang and
-# Elixir, Docker through sudo -n), building in a checkout of its own that
-# it keeps between runs, so cargo, the native install and the template
-# stay warm.
+# The playground, built and deployed from the deploy branch (docs/deploy.md),
+# on git.deusch.me's fire-ci runners (a new VM per job, so the builds start
+# from the actions cache):
 #
-# On the runner VM deploy/setup.sh makes, ssh's host
-# `playground-prod` is the production machine with its deploy key, and
-# nothing needs configuring but PLAYGROUND_DOMAIN and
-# PLAYGROUND_USERCONTENT (docs/frames.md); PLAYGROUND_EMBEDDERS, the other
-# sites whose pages may run projects on its usercontent domain, has a
-# default (docs/api.md). Elsewhere: the
-# variable DEPLOY_TARGET (user@host) and the secrets DEPLOY_SSH_KEY (the
-# key whose authorized_keys entry runs playground-deploy) and
-# DEPLOY_KNOWN_HOSTS (the server's host key line). DEPLOY_BUILD_DIR: the
-# kept checkout (default ~/run-elixir.dev-deploy).
+#   site ──────────┐
+#   backend-image ─┴─ deploy: the backend, then the site
+#
+# backend-image pushes the backend's release and its sandbox (the
+# Dockerfile's final and sandbox stages) to the container registry, tagged
+# with the tree hash of backend/, unless that tag is there already. deploy
+# runs the backend at this commit on the server (playground-deploy backend
+# SHA, which pulls them), then uploads the site and makes it live; the
+# backend goes first, as the pages of a new NIF layer need its sandbox
+# (docs/backend.md).
+#
+# Variables: PLAYGROUND_DOMAIN and PLAYGROUND_USERCONTENT (docs/frames.md),
+# PLAYGROUND_EMBEDDERS (optional, docs/api.md), DEPLOY_TARGET (user@host).
+# Secrets: DEPLOY_SSH_KEY (the key whose authorized_keys entry runs
+# playground-deploy), DEPLOY_KNOWN_HOSTS (the server's host key line) and
+# REGISTRY_TOKEN (a token that can write packages).
 name: deploy
 
 on:
@@ -22,54 +25,201 @@ on:
     branches: [deploy]
   workflow_dispatch:
 
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+env:
+  DOCKER: docker
+  OTP_VERSION: 29.1.3
+  ELIXIR_VERSION: 1.20.5
+  REGISTRY: git.deusch.me
+  BACKEND_IMAGE: git.deusch.me/${{ github.repository_owner }}/run-elixir-backend
+
 jobs:
-  deploy:
-    runs-on: run-elixir-build
-    timeout-minutes: 120
+  site:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
     env:
       PLAYGROUND_DOMAIN: ${{ vars.PLAYGROUND_DOMAIN }}
       PLAYGROUND_USERCONTENT: ${{ vars.PLAYGROUND_USERCONTENT }}
       PLAYGROUND_EMBEDDERS: ${{ vars.PLAYGROUND_EMBEDDERS }}
-      DEPLOY_TARGET: ${{ vars.DEPLOY_TARGET }}
-      BUILD_DIR: ${{ vars.DEPLOY_BUILD_DIR }}
     steps:
-      - name: Check out into the kept build directory
+      - uses: actions/checkout@v5
+        with:
+          # brush's sources (brush/src), at the commits this one names.
+          submodules: true
+      - uses: ./.github/actions/beam-toolchain
+        with:
+          otp-version: ${{ env.OTP_VERSION }}
+          elixir-version: ${{ env.ELIXIR_VERSION }}
+      # The WebAssembly tools, each skipped by its build script when its
+      # stamp matches: an older cache rebuilds only what changed.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            target/brush/*.wasm
+            target/brush/*.js
+            target/brush/stamp
+            target/brush/libexec
+            target/brush/licenses
+            target/brush/source
+            target/coreutils/*.wasm
+            target/coreutils/*.js
+            target/coreutils/stamp
+            target/coreutils/libexec
+            target/coreutils/licenses
+            target/coreutils/source
+            target/tailscale/*.wasm
+            target/tailscale/*.js
+            target/tailscale/stamp
+            target/tailscale/libexec
+            target/tailscale/licenses
+            target/tailscale/source
+            target/rg/*.wasm
+            target/rg/*.js
+            target/rg/stamp
+            target/rg/libexec
+            target/rg/licenses
+            target/rg/source
+            target/tls/*.wasm
+            target/tls/*.js
+            target/tls/stamp
+            target/tls/libexec
+            target/tls/licenses
+            target/tls/source
+            target/git/*.wasm
+            target/git/*.js
+            target/git/stamp
+            target/git/libexec
+            target/git/licenses
+            target/git/source
+            target/sed/*.wasm
+            target/sed/*.js
+            target/sed/stamp
+            target/sed/libexec
+            target/sed/licenses
+            target/sed/source
+            target/grep/*.wasm
+            target/grep/*.js
+            target/grep/stamp
+            target/grep/libexec
+            target/grep/licenses
+            target/grep/source
+            target/diffutils/*.wasm
+            target/diffutils/*.js
+            target/diffutils/stamp
+            target/diffutils/libexec
+            target/diffutils/licenses
+            target/diffutils/source
+            target/gawk/*.wasm
+            target/gawk/*.js
+            target/gawk/stamp
+            target/gawk/libexec
+            target/gawk/licenses
+            target/gawk/source
+            target/findutils/*.wasm
+            target/findutils/*.js
+            target/findutils/stamp
+            target/findutils/libexec
+            target/findutils/licenses
+            target/findutils/source
+          key: wasm-${{ hashFiles('brush/**', 'tools/**', 'tailscale/**', 'tls/**') }}
+          restore-keys: wasm-
+      # The Emscripten BEAM's trees: beam/build.sh's stamps rebuild what
+      # changed, so an older one is a good start.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            out/beam-wasm/openssl
+            out/beam-wasm/ncurses
+            out/beam-wasm/releaseO2
+          key: beam-v2-${{ env.OTP_VERSION }}-${{ hashFiles('beam/**') }}
+          restore-keys: beam-v2-${{ env.OTP_VERSION }}-
+      - uses: actions/cache@v4
+        with:
+          path: target/cache-otp
+          key: cache-otp-${{ env.OTP_VERSION }}-${{ env.ELIXIR_VERSION }}-${{ hashFiles('runtime/build.py') }}
+          restore-keys: cache-otp-${{ env.OTP_VERSION }}-${{ env.ELIXIR_VERSION }}-
+      - uses: actions/cache@v4
+        with:
+          path: target/cache-elixir
+          key: cache-elixir-${{ env.OTP_VERSION }}-${{ hashFiles('packages/elixir/src/**', 'runtime/build.py') }}
+          restore-keys: cache-elixir-${{ env.OTP_VERSION }}-
+      - run: deploy/build-site.sh
+      - run: tar -cf site.tar target/site
+      - uses: actions/upload-artifact@v4
+        with:
+          name: site
+          path: site.tar
+          retention-days: 3
+
+  backend-image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - name: Tag and log in
         env:
-          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TOKEN: ${{ secrets.REGISTRY_TOKEN }}
         run: |
           set -eu
-          dir=${BUILD_DIR:-$HOME/run-elixir.dev-deploy}
-          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
-          auth="http.extraHeader=Authorization: Basic $(printf 'x:%s' "$TOKEN" | base64 -w0)"
-          [ -d "$dir/.git" ] || git init -q "$dir"
-          cd "$dir"
-          git -c "$auth" fetch -q --depth 1 "$url" "$GITHUB_SHA"
-          git checkout -q --force FETCH_HEAD
-          # What is not tracked goes, but target/ and out/ (the BEAM build,
-          # the template) and their caches.
-          git clean -q -ffdx -e target -e out -e node_modules
-          # brush's sources (brush/build.py), at the commits this one names.
-          git submodule update -q --init --depth 1 brush/src
-          echo "BUILD_DIR=$dir" >> "$GITHUB_ENV"
-
-      - name: Build the site
+          echo "TAG=$(git rev-parse HEAD:backend)" >> "$GITHUB_ENV"
+          printf '%s' "$TOKEN" | docker login "$REGISTRY" -u "${{ github.repository_owner }}" --password-stdin
+      - name: Build and push, unless pushed already
         run: |
-          cd "$BUILD_DIR"
-          deploy/build-site.sh
+          set -eu
+          if docker manifest inspect "$BACKEND_IMAGE:$TAG" >/dev/null 2>&1 &&
+             docker manifest inspect "$BACKEND_IMAGE-sandbox:$TAG" >/dev/null 2>&1; then
+            echo "$BACKEND_IMAGE:$TAG and its sandbox are there already"
+            exit 0
+          fi
+          # A builder that can export its cache to the registry (each job's
+          # VM starts empty), pulling Docker Hub's images through fire-ci's
+          # mirror as dockerd does.
+          cat > /tmp/buildkitd.toml <<'EOF'
+          [registry."docker.io"]
+            mirrors = ["10.200.255.1:5000"]
+          [registry."10.200.255.1:5000"]
+            http = true
+          EOF
+          docker buildx create --use --driver docker-container --config /tmp/buildkitd.toml >/dev/null
+          for target in final sandbox; do
+            image=$BACKEND_IMAGE
+            [ "$target" = sandbox ] && image=$BACKEND_IMAGE-sandbox
+            docker buildx build backend --target "$target" --push \
+              --tag "$image:$TAG" \
+              --cache-from "type=registry,ref=$BACKEND_IMAGE:cache-final" \
+              --cache-from "type=registry,ref=$BACKEND_IMAGE:cache-sandbox" \
+              --cache-to "type=registry,ref=$BACKEND_IMAGE:cache-$target,mode=max"
+          done
 
-      - name: Upload it and make it live
+  deploy:
+    needs: [site, backend-image]
+    if: github.ref == 'refs/heads/deploy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      DEPLOY_TARGET: ${{ vars.DEPLOY_TARGET }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: site
+      - run: tar -xf site.tar
+      - name: The key
         env:
           KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
         run: |
           set -eu
-          if [ -n "$KEY" ]; then
-            dir=$(mktemp -d)
-            trap 'rm -rf "$dir"' EXIT
-            umask 077
-            printf '%s\n' "$KEY" > "$dir/key"
-            printf '%s\n' "$KNOWN_HOSTS" > "$dir/known_hosts"
-            export DEPLOY_SSH="ssh -i $dir/key -o IdentitiesOnly=yes -o UserKnownHostsFile=$dir/known_hosts -o StrictHostKeyChecking=yes -o BatchMode=yes"
-          fi
-          cd "$BUILD_DIR"
-          deploy/upload.sh target/site "${DEPLOY_TARGET:-playground-prod}"
+          dir=$RUNNER_TEMP/deploy-ssh
+          mkdir -m 700 "$dir"
+          umask 077
+          printf '%s\n' "$KEY" > "$dir/key"
+          printf '%s\n' "$KNOWN_HOSTS" > "$dir/known_hosts"
+          echo "DEPLOY_SSH=ssh -i $dir/key -o IdentitiesOnly=yes -o UserKnownHostsFile=$dir/known_hosts -o StrictHostKeyChecking=yes -o BatchMode=yes" >> "$GITHUB_ENV"
+      - name: The backend
+        run: $DEPLOY_SSH "$DEPLOY_TARGET" backend "$GITHUB_SHA"
+      - name: The site
+        run: deploy/upload.sh target/site "$DEPLOY_TARGET"

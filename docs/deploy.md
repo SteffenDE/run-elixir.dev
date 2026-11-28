@@ -1,21 +1,36 @@
 ---
 kind: reference
 status: live
-last_updated: 2026-10-29
+last_updated: 2026-11-28
 ---
 
-# Deploying the site
+# Deploying
 
-The site is static. A push to the `deploy` branch builds it on a
-Forgejo runner and makes it live on the server as a new release
-(`.forgejo/workflows/deploy.yml`, `deploy/`):
+A push to the `deploy` branch deploys the site and the backend from that
+commit (`.forgejo/workflows/deploy.yml`, `deploy/`). The jobs run on
+git.deusch.me's fire-ci runners (label `ubuntu-24.04`), each in a new VM,
+so the builds start from the actions cache.
 
-1. **Build** (`build-site.sh`): the NIF libraries, brush, command-line tools,
-   Tailscale and TLS WebAssembly modules, then the site with
-   the Emscripten BEAM (emsdk 6.0.2 at `~/emsdk`, mise's Erlang 29.1.3 and
-   Elixir 1.20.5), with `PLAYGROUND_DOMAIN` and `PLAYGROUND_USERCONTENT`
-   from the repository's variables.
-2. **Upload** (`upload.sh SITE user@host`): the server seeds
+1. **Build the site** (job `site`, `build-site.sh`): the NIF libraries,
+   brush, command-line tools, Tailscale and TLS WebAssembly modules, then
+   the site with the Emscripten BEAM (emsdk 6.0.2 at `~/emsdk`, Erlang
+   29.1.3 and Elixir 1.20.5 from `.github/actions/beam-toolchain`), with
+   `PLAYGROUND_DOMAIN` and `PLAYGROUND_USERCONTENT` from the repository's
+   variables. The tools, the BEAM's trees and the template come from the
+   actions cache; each build script skips what its stamp says is current.
+2. **Build the backend** (job `backend-image`): the Dockerfile's `final`
+   stage (the release) and `sandbox` stage (the VM's kernel, root disk and
+   `sandbox-netd`), pushed to the container registry as
+   `run-elixir-backend:TAG` and `run-elixir-backend-sandbox:TAG`. TAG is
+   the tree hash of the commit's `backend/` (`git rev-parse SHA:backend`).
+   A tag that is in the registry already is not built again, so a commit
+   that leaves `backend/` alone builds nothing. Buildx keeps its layer
+   cache in the registry (`run-elixir-backend:cache-final`,
+   `:cache-sandbox`).
+3. **Deploy the backend** (job `deploy`, `playground-deploy backend SHA` on
+   the server): see [The backend](#the-backend). It goes first, as the
+   pages of a new NIF layer need its sandbox ([backend.md](backend.md#the-only-source-of-nif-builds)).
+4. **Upload the site** (`upload.sh SITE user@host`): the server seeds
    `releases/RID.partial` with the live release's files, hard-linked, and
    each package directory the build names and the live release lacks
    (`npm/@elixir-playground/NAME@VERSION+ID/`, `boot/ID/`) with the live
@@ -24,7 +39,7 @@ Forgejo runner and makes it live on the server as a new release
    gone, but the older packages, recordings and site manifests. A changed file is a new
    file (rsync renames it into place), so the live release is never
    written to.
-3. **Activate** (`playground-deploy activate RID`, on the server): the
+5. **Activate the site** (`playground-deploy activate RID`, on the server): the
    release must hold the pages, its runtime package's `worker.js` and
    `exec.html`, its site manifest and every directory that names, a
    `playground.json` naming `DOMAIN` and `USERCONTENT`, and
@@ -47,82 +62,80 @@ again; `status` names the live one. With a usercontent domain, it refuses
 a release whose `_usercontent/bridge.json` does not name that domain,
 such as one built before bridge mode: Caddy serves the domain from that
 directory, so every project would fail to start. Both also work over the deploy key
-(`ssh user@host rollback`).
+(`ssh user@host rollback`), as does `backend-status`.
 
-Deploying by hand from a machine with the key is the same:
+Deploying the site by hand from a machine with the key is the same:
 
 ```sh
 PLAYGROUND_DOMAIN=run-elixir.dev PLAYGROUND_USERCONTENT=run-elixir-usercontent.org deploy/build-site.sh
 deploy/upload.sh target/site deploy@server
 ```
 
+### The backend
+
+`playground-deploy backend SHA` runs `run-elixir-backend deploy SHA` as
+root, through one sudoers rule. In the backend's clone on the server
+(`BACKEND_DIR`) it:
+
+1. fetches the `deploy` branch and refuses a SHA that is not on it (an
+   older one is a rollback);
+2. checks out SHA and installs `deploy/server/` from it, so the scripts
+   are always the deployed commit's;
+3. pulls `BACKEND_IMAGE:TAG` and `BACKEND_IMAGE-sandbox:TAG` with the
+   registry login in `/etc/run-elixir-backend/docker`;
+4. copies the sandbox image's files into `SANDBOX_DIR` (`DATA_DIR/sandbox`)
+   when that image changed, all replaced together;
+5. tags the release as `run-elixir-backend-app`, the compose project's own
+   image, and runs `docker compose up -d --no-build` (and restarts the app
+   for a new sandbox alone, as it reads the toolchain once);
+6. waits up to 2 minutes for the app to answer on `127.0.0.1:PORT`. If it
+   does not, the previous image runs again and the deploy fails.
+   Migrations are not undone, and the sandbox stays the new one.
+
+As the release carries the compose project's image name, `docker compose up -d`
+by hand runs the deployed release; `--build` builds the checkout instead.
+
 ### Setting it up: `setup.sh`
 
-On the production machine (Debian or Ubuntu, with KVM), from a clone of
-the repository:
+On the production machine (Debian or Ubuntu, with KVM and Docker), from
+the clone the backend is to run from:
 
 ```sh
 sudo deploy/setup.sh
 ```
 
-It asks for the apex, the usercontent domain, the site's directory, Forgejo's URL
-(from the clone's remote), a runner made in Forgejo (the repository's
-Settings → Actions → Runners → Create new runner: its UUID and token) and
-the runner VM's size; or takes them from the environment (`DOMAIN`,
-`USERCONTENT`, `SITE`, `FORGEJO_URL`, `FORGEJO_UUID`, `FORGEJO_TOKEN`,
-`RUNNER_CPUS`, `RUNNER_MEMORY`, `RUNNER_DISK`, `RUNNER_SSH_PORT`). It
-installs what is missing (QEMU, `cloud-localds`, rsync and rrsync), then:
+It asks for the apex, the usercontent domain, the site's directory, the
+backend's image (from the clone's remote) and the public half of the CI's
+deploy key; or takes them from the environment (`DOMAIN`, `USERCONTENT`,
+`SITE`, `BACKEND_IMAGE`, `DEPLOY_KEY`, and `DEPLOY_FROM` to limit the key
+to the runners' addresses). It installs what is missing (rsync and rrsync,
+git, sudo), then:
 
 - **The deploy side.** The user `deploy`, `SITE` (`releases/`, and
   `current` once a release is live) owned by it, `playground-deploy` at
-  `/usr/local/bin`, and `/etc/playground-deploy.env` (`SITE`, `DOMAIN`;
-  add `CF_ZONE_ID` and `CF_API_TOKEN`, a token with Zone → Cache Purge
-  only, for the purge; the script's header lists every setting).
-- **The deploy key,** made in `/var/lib/playground-runner/deploy_key` and
-  in `deploy`'s `authorized_keys` limited to that script, which lets it
-  upload into `releases/` (through `rrsync -wo`), prepare, activate, roll
-  back and ask, and nothing else:
+  `/usr/local/bin`, `run-elixir-backend` at `/usr/local/sbin`, the sudoers
+  rule for it, and `/etc/playground-deploy.env` (`SITE`, `DOMAIN`,
+  `USERCONTENT`, `BACKEND_DIR`, `BACKEND_IMAGE`; add `CF_ZONE_ID` and
+  `CF_API_TOKEN`, a token with Zone → Cache Purge only, for the purge; the
+  scripts' headers list every setting).
+- **The deploy key** in `deploy`'s `authorized_keys`, limited to that
+  script, which lets it upload into `releases/` (through `rrsync -wo`),
+  prepare, activate, roll back, deploy the backend and ask, and nothing
+  else:
 
   ```
-  command="/usr/local/bin/playground-deploy",restrict ssh-ed25519 AAAA… playground-runner-deploy
+  from="203.0.113.7",command="/usr/local/bin/playground-deploy",restrict ssh-ed25519 AAAA… run-elixir-deploy
   ```
 
-- **The runner VM,** the systemd service `playground-runner`: QEMU with
-  KVM, Ubuntu 24.04's cloud image (checked against its `SHA256SUMS`) under
-  a qcow2 disk of `RUNNER_DISK`, and user-mode networking, so the host's
-  network is not changed. Its first boot (cloud-init) runs
-  `runner/provision.sh`: Docker, emsdk 6.0.2, mise with the
-  repository's Erlang and Elixir, and forgejo-runner (13.2.0, checked
-  against its digest) running as a service as that runner, with the label
-  `run-elixir-build:host`. The VM reaches this machine's sshd at `10.0.2.2`,
-  as ssh's host `playground-prod`, with the deploy key and this machine's
-  host key. Stopping the service powers the VM off (ACPI).
-
-Run again, it keeps its settings and keys and updates the rest: the
-script, the unit, and (over ssh to the running VM) the provisioning. A
-`FORGEJO_UUID` and `FORGEJO_TOKEN` given then replace the VM's runner.
-The VM's console is `/var/lib/playground-runner/console.log`; its shell:
-
-```sh
-sudo ssh -i /var/lib/playground-runner/admin_key -p 2222 runner@127.0.0.1
-```
+Run again, it keeps its settings and updates the scripts. It ends with
+what is left to do by hand: the registry login (a token that can only
+read packages), the backend's `.env`, Caddy's root, and the repository's
+variables (`PLAYGROUND_DOMAIN`, `PLAYGROUND_USERCONTENT`, `DEPLOY_TARGET`)
+and secrets (`DEPLOY_SSH_KEY`, `DEPLOY_KNOWN_HOSTS`, `REGISTRY_TOKEN`, a
+token that can write packages).
 
 Then point Caddy's `root` at `SITE/current` (below; it resolves the link
-on each request, so a release goes live at once and whole), and set the
-repository's variables `PLAYGROUND_DOMAIN` and `PLAYGROUND_USERCONTENT`.
-
-### The runner elsewhere
-
-Another runner needs the label `run-elixir-build` with the host executor
-(`run-elixir-build:host`): the build runs Docker itself (`sudo -n docker`, or
-`DOCKER`) and needs the repository's toolchain on the runner's user, as
-`runner/provision.sh` installs it. It builds in a checkout of its own
-that it keeps (`DEPLOY_BUILD_DIR`, default `~/run-elixir.dev-deploy`), so
-`target/` and `out/` (the BEAM's build, the template) stay warm between
-deploys. It reaches the server through the
-repository's variable `DEPLOY_TARGET` (`deploy@server`) and secrets
-`DEPLOY_SSH_KEY` (the private key) and `DEPLOY_KNOWN_HOSTS` (the server's
-`ssh-keyscan` line).
+on each request, so a release goes live at once and whole).
 
 ### Cloudflare
 

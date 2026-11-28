@@ -11,6 +11,7 @@
 #   * sandbox-kernel - the Linux kernel the VM boots
 #   * sandbox-rootfs - the root disk, made from sandbox-image, the guest's userspace
 #   * sandbox-netd - sandbox-netd, which runs on the host next to the VM
+#   * sandbox - the three above in one image, for deploys
 #
 # The image runs Firecracker with KVM, so it needs /dev/kvm, and the
 # artifacts at PLAYGROUND_SANDBOX_DIR, see docker-compose.yml. (Adapted from
@@ -167,6 +168,13 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 
 FROM scratch AS sandbox-netd
 COPY --from=sandbox-netd-build /out/sandbox-netd /sandbox-netd
+
+# All three, as sandbox/build writes them into DIR: the image a deploy pulls
+# and copies them out of (deploy/server/run-elixir-backend).
+FROM scratch AS sandbox
+COPY --from=sandbox-kernel / /
+COPY --from=sandbox-rootfs / /
+COPY --from=sandbox-netd / /
 
 # Firecracker's releases are static binaries, checked against the checksum
 # published with them.

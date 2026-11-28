@@ -1,0 +1,150 @@
+#!/bin/bash
+# The server's side of the backend's deploys (deploy.md), as root. The
+# deploy key reaches it through playground-deploy and one sudoers rule
+# (deploy ALL=(root) NOPASSWD: /usr/local/sbin/run-elixir-backend):
+#
+#   deploy SHA   check out SHA (on the deploy branch) in the backend's clone,
+#                install deploy/server/ from it, pull the images CI pushed
+#                for its backend/, and run them
+#   status       the image and sandbox running
+#
+# Images: BACKEND_IMAGE:TAG (the release) and BACKEND_IMAGE-sandbox:TAG (the
+# VM's artifacts, the Dockerfile's sandbox stage), TAG being the tree hash
+# of the commit's backend/ (git rev-parse SHA:backend), so a commit that
+# leaves backend/ alone runs what runs. The release is tagged as the compose
+# project's own image (run-elixir-backend-app), so `docker compose up -d` by
+# hand runs it as well.
+#
+# Its configuration is /etc/playground-deploy.env (PLAYGROUND_DEPLOY_CONFIG),
+# shared with playground-deploy:
+#
+#   BACKEND_DIR=/srv/run-elixir.dev     the clone (its origin: the repository)
+#   BACKEND_IMAGE=git.example/o/run-elixir-backend
+#   BACKEND_BRANCH=deploy               what SHA must be on
+#   BACKEND_DOCKER_CONFIG=/etc/run-elixir-backend/docker (the default)
+#                                       the registry's login (docker login
+#                                       with DOCKER_CONFIG set to it): a
+#                                       token that can only read packages
+#
+# DATA_DIR, SANDBOX_DIR and PORT come from the clone's backend/.env, as
+# docker-compose.yml reads them.
+set -euo pipefail
+CONFIG=${PLAYGROUND_DEPLOY_CONFIG:-/etc/playground-deploy.env}
+# shellcheck source=/dev/null
+[ -r "$CONFIG" ] && . "$CONFIG"
+: "${BACKEND_DIR:?BACKEND_DIR is not configured ($CONFIG)}"
+: "${BACKEND_IMAGE:?BACKEND_IMAGE is not configured ($CONFIG)}"
+BACKEND_BRANCH=${BACKEND_BRANCH:-deploy}
+LOCAL_IMAGE=run-elixir-backend-app
+STATE=/var/lib/run-elixir-backend
+
+die() {
+  echo "run-elixir-backend: $*" >&2
+  exit 1
+}
+say() { echo "run-elixir-backend: $*"; }
+
+[ "$(id -u)" = 0 ] || die "run it as root"
+export DOCKER_CONFIG=${BACKEND_DOCKER_CONFIG:-/etc/run-elixir-backend/docker}
+git=(git -C "$BACKEND_DIR")
+compose=(docker compose --project-directory "$BACKEND_DIR/backend")
+
+env_of() { sed -n "s/^$1=//p" "$BACKEND_DIR/backend/.env" 2>/dev/null | tail -n 1; }
+
+# The app answers on its port (anything but a 5xx: it redirects to HTTPS),
+# within 2 minutes; migrations run first.
+healthy() {
+  local port code i
+  port=$(env_of PORT)
+  port=${port:-4000}
+  for i in $(seq 60); do
+    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:$port/") || true
+    [[ $code =~ ^[1-4][0-9][0-9]$ ]] && return 0
+    sleep 2
+  done
+  return 1
+}
+
+# The sandbox image's files into SANDBOX_DIR, replaced together once all are
+# copied, unless that image is there already.
+sandbox() {
+  local image=$1 id dir data tmp container
+  id=$(docker image inspect --format '{{.Id}}' "$image")
+  [ "$id" = "$(cat "$STATE/sandbox" 2>/dev/null)" ] && return 1
+  data=$(env_of DATA_DIR)
+  data=${data:-$BACKEND_DIR/backend/data}
+  dir=$(env_of SANDBOX_DIR)
+  dir=${dir:-$data/sandbox}
+  mkdir -p "$dir"
+  tmp=$(mktemp -d "$dir/.deploy.XXXXXX")
+  # A scratch image has no command; create never runs one.
+  container=$(docker create "$image" /none)
+  if ! docker cp "$container:/." "$tmp/"; then
+    docker rm -f "$container" >/dev/null
+    rm -rf "$tmp"
+    die "copying $image's files failed"
+  fi
+  docker rm -f "$container" >/dev/null
+  [ -s "$tmp/rootfs.raw" ] && [ -s "$tmp/manifest.json" ] || { rm -rf "$tmp"; die "$image has no rootfs.raw"; }
+  mv -f "$tmp"/* "$dir"/
+  rmdir "$tmp"
+  echo "$id" > "$STATE/sandbox"
+  say "sandbox: $(cat "$dir/manifest.json")"
+  return 0
+}
+
+deploy() {
+  local sha=$1 tag before new sandbox_changed=
+  [[ $sha =~ ^[0-9a-f]{40}$ ]] || die "not a commit: $sha"
+  "${git[@]}" fetch -q origin "$BACKEND_BRANCH"
+  "${git[@]}" merge-base --is-ancestor "$sha" "origin/$BACKEND_BRANCH" 2>/dev/null ||
+    die "$sha is not on $BACKEND_BRANCH"
+  "${git[@]}" checkout -q --detach "$sha"
+  # This script and playground-deploy, as the commit has them (install
+  # writes a new file, so this run reads on in the old one).
+  install -m 755 "$BACKEND_DIR/deploy/server/playground-deploy" /usr/local/bin/playground-deploy
+  install -m 755 "$BACKEND_DIR/deploy/server/run-elixir-backend" /usr/local/sbin/run-elixir-backend
+
+  tag=$("${git[@]}" rev-parse "$sha:backend")
+  install -d -m 755 "$STATE"
+  docker pull -q "$BACKEND_IMAGE:$tag" >/dev/null || die "no image $BACKEND_IMAGE:$tag (did CI push it?)"
+  docker pull -q "$BACKEND_IMAGE-sandbox:$tag" >/dev/null || die "no image $BACKEND_IMAGE-sandbox:$tag"
+
+  before=$(docker image inspect --format '{{.Id}}' "$LOCAL_IMAGE" 2>/dev/null || true)
+  new=$(docker image inspect --format '{{.Id}}' "$BACKEND_IMAGE:$tag")
+  sandbox "$BACKEND_IMAGE-sandbox:$tag" && sandbox_changed=1
+  if [ "$new" = "$before" ] && [ -z "$sandbox_changed" ]; then
+    # The compose file may still have changed.
+    "${compose[@]}" up -d --no-build
+    echo "$tag" > "$STATE/tag"
+    say "live: $tag (unchanged)"
+    return
+  fi
+  [ -n "$before" ] && docker tag "$before" "$LOCAL_IMAGE:previous"
+  docker tag "$new" "$LOCAL_IMAGE"
+  "${compose[@]}" up -d --no-build
+  # The app reads the sandbox's toolchain once: a new one needs a restart
+  # (up recreates the container only for a new image).
+  if [ -n "$sandbox_changed" ] && [ "$new" = "$before" ]; then
+    "${compose[@]}" restart app
+  fi
+  if ! healthy; then
+    "${compose[@]}" logs --tail 50 app >&2 || true
+    if [ -n "$before" ]; then
+      docker tag "$before" "$LOCAL_IMAGE"
+      "${compose[@]}" up -d --no-build
+      die "$tag does not answer; the previous image runs again (migrations stay, the sandbox is $tag's)"
+    fi
+    die "$tag does not answer"
+  fi
+  echo "$tag" > "$STATE/tag"
+  say "live: $tag ($sha)"
+}
+
+case "${1:-} $#" in
+  "deploy 2") deploy "$2" ;;
+  "status 1")
+    echo "backend: $(cat "$STATE/tag" 2>/dev/null || echo unknown) at $("${git[@]}" rev-parse --short HEAD)"
+    ;;
+  *) die "usage: run-elixir-backend deploy SHA | status" ;;
+esac

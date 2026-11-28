@@ -260,6 +260,10 @@ docker compose up --build -d
 The compose project is `run-elixir-backend`, whichever directory the
 checkout is in.
 
+On the production server, a push to the `deploy` branch runs the images CI
+built from that commit instead, and copies the sandbox's files out of its
+image ([deploy.md](deploy.md#the-backend)).
+
 After building the artifacts anew (a new erl_nif layer, say), restart the
 app: it reads the toolchain once. It listens on `127.0.0.1:PORT`; Caddy
 terminates TLS in front: the admin's site, plus `/api/v1/nif/`, `/relay`

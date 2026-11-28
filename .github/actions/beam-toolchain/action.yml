@@ -1,5 +1,5 @@
 # What runtime/build.py needs on the host besides Docker (docs/build.md,
-# deploy/runner/provision.sh): the host's Erlang and Elixir, emsdk and
+# .forgejo/workflows/deploy.yml): the host's Erlang and Elixir, emsdk and
 # autoconf 2.72, which OTP's otp_build update_configure insists on
 # (Ubuntu 24.04's is 2.71).
 name: BEAM toolchain
