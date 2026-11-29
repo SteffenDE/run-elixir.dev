@@ -86,8 +86,10 @@ sandbox() {
   fi
   docker rm -f "$container" >/dev/null
   [ -s "$tmp/rootfs.raw" ] && [ -s "$tmp/manifest.json" ] || { rm -rf "$tmp"; die "$image has no rootfs.raw"; }
-  mv -f "$tmp"/* "$dir"/
-  rmdir "$tmp"
+  # The image's files only: not what Docker puts in every container (dev/,
+  # etc/, proc/, sys/, .dockerenv).
+  find "$tmp" -mindepth 1 -maxdepth 1 -type f ! -name '.*' -exec mv -f -t "$dir" {} +
+  rm -rf "$tmp"
   echo "$id" > "$STATE/sandbox"
   say "sandbox: $(cat "$dir/manifest.json")"
   return 0
