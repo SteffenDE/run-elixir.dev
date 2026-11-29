@@ -1,0 +1,127 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "local>deusch/renovate"
+  ],
+  "packageRules": [
+    {
+      "description": "The Phoenix backend: mix, its Dockerfile and compose file, the sandbox's Go module",
+      "matchFileNames": [
+        "backend/**"
+      ],
+      "groupName": "backend"
+    },
+    {
+      "description": "The IDE app and the workspace's dev tools (oxlint, oxfmt, vitest, Playwright, TypeScript)",
+      "matchFileNames": [
+        "app/**"
+      ],
+      "groupName": "app"
+    },
+    {
+      "description": "The api package",
+      "matchFileNames": [
+        "packages/api/**"
+      ],
+      "groupName": "packages/api"
+    },
+    {
+      "description": "The claude package",
+      "matchFileNames": [
+        "packages/claude/**"
+      ],
+      "groupName": "packages/claude"
+    },
+    {
+      "description": "The elixir package",
+      "matchFileNames": [
+        "packages/elixir/**"
+      ],
+      "groupName": "packages/elixir"
+    },
+    {
+      "description": "The esbuild package",
+      "matchFileNames": [
+        "packages/esbuild/**"
+      ],
+      "groupName": "packages/esbuild"
+    },
+    {
+      "description": "The hex package",
+      "matchFileNames": [
+        "packages/hex/**"
+      ],
+      "groupName": "packages/hex"
+    },
+    {
+      "description": "The inotify-tools package",
+      "matchFileNames": [
+        "packages/inotify-tools/**"
+      ],
+      "groupName": "packages/inotify-tools"
+    },
+    {
+      "description": "The nodejs package",
+      "matchFileNames": [
+        "packages/nodejs/**"
+      ],
+      "groupName": "packages/nodejs"
+    },
+    {
+      "description": "The otp package",
+      "matchFileNames": [
+        "packages/otp/**"
+      ],
+      "groupName": "packages/otp"
+    },
+    {
+      "description": "The pglite package",
+      "matchFileNames": [
+        "packages/pglite/**"
+      ],
+      "groupName": "packages/pglite"
+    },
+    {
+      "description": "The runtime package",
+      "matchFileNames": [
+        "packages/runtime/**"
+      ],
+      "groupName": "packages/runtime"
+    },
+    {
+      "description": "The tailwind package",
+      "matchFileNames": [
+        "packages/tailwind/**"
+      ],
+      "groupName": "packages/tailwind"
+    },
+    {
+      "description": "The vite package",
+      "matchFileNames": [
+        "packages/vite/**"
+      ],
+      "groupName": "packages/vite"
+    },
+    {
+      "description": "The TLS WebAssembly tool's crates",
+      "matchFileNames": [
+        "tls/**"
+      ],
+      "groupName": "tls"
+    },
+    {
+      "description": "The Tailscale WebAssembly node's Go module",
+      "matchFileNames": [
+        "tailscale/**"
+      ],
+      "groupName": "tailscale"
+    },
+    {
+      "description": "Workflow actions, runner labels and service images",
+      "matchFileNames": [
+        ".forgejo/**"
+      ],
+      "groupName": "CI"
+    }
+  ]
+}
