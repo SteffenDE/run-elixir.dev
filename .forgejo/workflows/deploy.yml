@@ -148,7 +148,8 @@ jobs:
           restore-keys: cache-elixir-${{ env.OTP_VERSION }}-
       - run: deploy/build-site.sh
       - run: tar -cf site.tar target/site
-      - uses: actions/upload-artifact@v4
+      # v4 refuses any server but github.com ("not supported on GHES").
+      - uses: actions/upload-artifact@v3
         with:
           name: site
           path: site.tar
@@ -203,7 +204,7 @@ jobs:
       DEPLOY_TARGET: ${{ vars.DEPLOY_TARGET }}
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v3
         with:
           name: site
       - run: tar -xf site.tar
