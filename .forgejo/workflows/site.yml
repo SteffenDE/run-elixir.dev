@@ -2,7 +2,8 @@
 # tests that need it (docs/testing.md): the erl_nif layer's, and the
 # Playwright suite in Chromium, Firefox and WebKit, sharded. Both use the
 # tests' NIF libraries (tests/nif/build.py, with the backend's toolchain).
-# GitHub only: Forgejo reads .forgejo/workflows and ignores this directory.
+# Artifacts go through Forgejo's forks of upload-artifact and
+# download-artifact: actions/*-artifact@v4 refuse to run outside github.com.
 #
 #   wasm (one job per tool) ── site ─┬─ nif-layer
 #                                    ├─ vite-site
@@ -87,7 +88,7 @@ jobs:
           paths+=(target/${{ matrix.out }}/licenses)
           [ -d target/${{ matrix.out }}/source ] && paths+=(target/${{ matrix.out }}/source)
           tar -cf wasm-${{ matrix.name }}.tar "${paths[@]}"
-      - uses: actions/upload-artifact@v4
+      - uses: https://data.forgejo.org/forgejo/upload-artifact@v4
         with:
           name: wasm-${{ matrix.name }}
           path: wasm-${{ matrix.name }}.tar
@@ -110,7 +111,7 @@ jobs:
           cache-from: type=gha,scope=backend
       - run: python3 -I tests/nif/build.py
       - run: tar -cf test-nif.tar target/test-nif
-      - uses: actions/upload-artifact@v4
+      - uses: https://data.forgejo.org/forgejo/upload-artifact@v4
         with:
           name: test-nif
           path: test-nif.tar
@@ -122,7 +123,7 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v5
-      - uses: ./.github/actions/beam-toolchain
+      - uses: ./.forgejo/actions/beam-toolchain
         with:
           otp-version: ${{ env.OTP_VERSION }}
           elixir-version: ${{ env.ELIXIR_VERSION }}
@@ -151,14 +152,14 @@ jobs:
           path: target/cache-elixir
           key: cache-elixir-${{ env.OTP_VERSION }}-${{ hashFiles('packages/elixir/src/**', 'runtime/build.py') }}
           restore-keys: cache-elixir-${{ env.OTP_VERSION }}-
-      - uses: actions/download-artifact@v5
+      - uses: https://data.forgejo.org/forgejo/download-artifact@v4
         with:
           pattern: wasm-*
           merge-multiple: true
       - run: for tar in wasm-*.tar; do tar -xf "$tar"; done
       - run: python3 -I runtime/build.py
       - run: tar -cf site.tar target/site target/node
-      - uses: actions/upload-artifact@v4
+      - uses: https://data.forgejo.org/forgejo/upload-artifact@v4
         with:
           name: site
           path: site.tar
@@ -170,10 +171,10 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v5
+      - uses: https://data.forgejo.org/forgejo/download-artifact@v4
         with:
           name: site
-      - uses: actions/download-artifact@v5
+      - uses: https://data.forgejo.org/forgejo/download-artifact@v4
         with:
           name: test-nif
       - run: tar -xf site.tar && tar -xf test-nif.tar
@@ -191,7 +192,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v5
+      - uses: https://data.forgejo.org/forgejo/download-artifact@v4
         with:
           name: site
       - run: tar -xf site.tar
@@ -227,15 +228,15 @@ jobs:
         image: postgres:17
         env:
           POSTGRES_PASSWORD: postgres
+        # fire-ci ignores a service's `options:` (its health check); it
+        # waits until the port accepts connections.
         ports: ['5432:5432']
-        options: >-
-          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v5
+      - uses: https://data.forgejo.org/forgejo/download-artifact@v4
         with:
           name: site
-      - uses: actions/download-artifact@v5
+      - uses: https://data.forgejo.org/forgejo/download-artifact@v4
         with:
           name: test-nif
       - run: tar -xf site.tar && tar -xf test-nif.tar && rm site.tar test-nif.tar
@@ -285,7 +286,7 @@ jobs:
       - name: Backend log
         if: failure()
         run: cat "$RUNNER_TEMP/backend.log" || true
-      - uses: actions/upload-artifact@v4
+      - uses: https://data.forgejo.org/forgejo/upload-artifact@v4
         if: always()
         with:
           name: e2e-${{ matrix.browser }}-${{ matrix.shard }}
@@ -295,9 +296,10 @@ jobs:
 
   # The packages to npm (runtime/publish.py, docs/packages.md#publishing),
   # once main's site passed its tests: each package whose files changed,
-  # at its next patch. npm's trusted publishing (OIDC, with provenance)
-  # when the packages name this workflow on npmjs.com; else the NPM_TOKEN
-  # secret.
+  # at its next patch, staged with the NPM_DEPLOY_TOKEN secret (npm stage
+  # publish): each version goes live once a maintainer approves it with 2FA.
+  # npm's trusted publishing and provenance need GitHub's or GitLab's OIDC
+  # tokens, which Forgejo does not issue.
   publish:
     needs: [site, nif-layer, vite-site, e2e]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -306,12 +308,9 @@ jobs:
     concurrency:
       group: npm-publish
       cancel-in-progress: false
-    permissions:
-      contents: read
-      id-token: write
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v5
+      - uses: https://data.forgejo.org/forgejo/download-artifact@v4
         with:
           name: site
       - run: tar -xf site.tar
@@ -319,9 +318,9 @@ jobs:
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
-      # Trusted publishing needs npm 11.5.1 or later; a major of its own,
-      # so that a new one (npm view's output changed in 12) is a change here.
+      # A major of its own, so that a new one (npm view's output changed
+      # in 12) is a change here.
       - run: npm install -g npm@12
-      - run: python3 -I runtime/publish.py --publish --provenance
+      - run: python3 -I runtime/publish.py --publish --stage
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_DEPLOY_TOKEN }}

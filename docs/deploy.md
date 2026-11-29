@@ -14,7 +14,7 @@ so the builds start from the actions cache.
 1. **Build the site** (job `site`, `build-site.sh`): the NIF libraries,
    brush, command-line tools, Tailscale and TLS WebAssembly modules, then
    the site with the Emscripten BEAM (emsdk 6.0.2 at `~/emsdk`, Erlang
-   29.1.3 and Elixir 1.20.5 from `.github/actions/beam-toolchain`), with
+   29.1.3 and Elixir 1.20.5 from `.forgejo/actions/beam-toolchain`), with
    `PLAYGROUND_DOMAIN` and `PLAYGROUND_USERCONTENT` from the repository's
    variables. The tools, the BEAM's trees and the template come from the
    actions cache; each build script skips what its stamp says is current.

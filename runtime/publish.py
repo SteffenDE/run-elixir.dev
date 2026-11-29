@@ -2,7 +2,8 @@
 
     python3 -I runtime/publish.py             # what it would publish
     python3 -I runtime/publish.py --publish   # publish (npm's credentials)
-    python3 -I runtime/publish.py --publish --provenance   # in CI (site.yml)
+    python3 -I runtime/publish.py --publish --stage   # stage them; publish on approval (CI)
+    python3 -I runtime/publish.py --publish --provenance   # with an OIDC token (GitHub Actions)
 
 It reads the packages a build laid out (target/site/npm/@elixir-playground/
 NAME@VERSION+ID/, runtime/build.py) and leaves out the playground's own
@@ -171,6 +172,10 @@ def main():
     publish = "--publish" in sys.argv[1:]
     # npm's provenance statement, from CI's OIDC token (trusted publishing).
     provenance = ["--provenance"] if "--provenance" in sys.argv[1:] else []
+    # npm's staged publishing: a version waits on the registry until a
+    # maintainer approves it with 2FA (`npm stage approve`, or npmjs.com).
+    staged = "--stage" in sys.argv[1:]
+    command = ["npm", "stage", "publish", "."] if staged else ["npm", "publish"]
     packages = laid()
     plan = []
     for name in order(packages):
@@ -189,8 +194,8 @@ def main():
         print(f"{len(plan)} to publish; staged in {STAGE} (--publish to publish them)")
         return
     for name, version, target in plan:
-        subprocess.run(["npm", "publish", "--access", "public", *provenance], cwd=target, check=True)
-        print(f"{name}@{version}: published")
+        subprocess.run([*command, "--access", "public", *provenance], cwd=target, check=True)
+        print(f"{name}@{version}: {'staged, awaiting approval' if staged else 'published'}")
 
 
 if __name__ == "__main__":

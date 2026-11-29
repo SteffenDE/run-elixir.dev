@@ -1,7 +1,7 @@
 ---
 kind: reference
 status: live
-last_updated: 2026-10-28
+last_updated: 2026-11-29
 ---
 
 # Testing
@@ -9,10 +9,11 @@ last_updated: 2026-10-28
 The browser suite runs against the built site. Deployment does not
 currently require it to pass.
 
-## On GitHub: `.github/workflows`
+## In CI: `.forgejo/workflows`
 
-Pushes to `main` and pull requests on GitHub run three workflows (Forgejo
-reads `.forgejo/workflows` only, so the deploy remote runs none of them):
+Pushes to `main` and pull requests on git.deusch.me run three workflows
+on fire-ci, which starts a Firecracker VM for each job. The GitHub
+repository is a mirror and runs no CI.
 
 - **app:** lint, format, `tsc --noEmit`, the unit tests, license checks,
   release preparation (`python3 -I tests/deploy.py`, using temporary

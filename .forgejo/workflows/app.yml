@@ -1,6 +1,5 @@
 # The npm workspace's checks without a built site (docs/testing.md): oxlint,
-# oxfmt, tsc and the unit tests (vitest), and the license logic's. GitHub only: Forgejo reads
-# .forgejo/workflows and ignores this directory.
+# oxfmt, tsc and the unit tests (vitest), and the license logic's.
 name: app
 
 on:

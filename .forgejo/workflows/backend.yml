@@ -1,15 +1,14 @@
 # The Phoenix backend (backend/): formatting, a compile without warnings
 # and `mix test` against Postgres (the :docker and :vm tests need
 # Firecracker and KVM, so they stay excluded), and its release image.
-# GitHub only: Forgejo reads .forgejo/workflows and ignores this directory.
 name: backend
 
 on:
   push:
     branches: [main]
-    paths: [backend/**, .github/workflows/backend.yml]
+    paths: [backend/**, .forgejo/workflows/backend.yml]
   pull_request:
-    paths: [backend/**, .github/workflows/backend.yml]
+    paths: [backend/**, .forgejo/workflows/backend.yml]
   workflow_dispatch:
 
 concurrency:
@@ -37,9 +36,9 @@ jobs:
         image: postgres:17
         env:
           POSTGRES_PASSWORD: postgres
+        # fire-ci ignores a service's `options:` (its health check); it
+        # waits until the port accepts connections.
         ports: ['5432:5432']
-        options: >-
-          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v5
       - uses: erlef/setup-beam@v1

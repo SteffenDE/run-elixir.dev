@@ -49,7 +49,7 @@ jobs:
         with:
           # brush's sources (brush/src), at the commits this one names.
           submodules: true
-      - uses: ./.github/actions/beam-toolchain
+      - uses: ./.forgejo/actions/beam-toolchain
         with:
           otp-version: ${{ env.OTP_VERSION }}
           elixir-version: ${{ env.ELIXIR_VERSION }}
@@ -148,8 +148,9 @@ jobs:
           restore-keys: cache-elixir-${{ env.OTP_VERSION }}-
       - run: deploy/build-site.sh
       - run: tar -cf site.tar target/site
-      # v4 refuses any server but github.com ("not supported on GHES").
-      - uses: actions/upload-artifact@v3
+      # Forgejo's fork: actions/upload-artifact@v4 refuses any server but
+      # github.com ("not supported on GHES").
+      - uses: https://data.forgejo.org/forgejo/upload-artifact@v4
         with:
           name: site
           path: site.tar
@@ -204,7 +205,7 @@ jobs:
       DEPLOY_TARGET: ${{ vars.DEPLOY_TARGET }}
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v3
+      - uses: https://data.forgejo.org/forgejo/download-artifact@v4
         with:
           name: site
       - run: tar -xf site.tar

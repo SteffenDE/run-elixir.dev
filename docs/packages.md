@@ -190,12 +190,16 @@ unpacked).
 
 **In CI:** `site.yml`'s `publish` job runs on pushes to `main`, after the
 site, the NIF layer test and the Playwright suite passed, one run at a
-time: `publish.py --publish --provenance`. It authenticates with npm's
-trusted publishing (OIDC, `id-token: write`) when each package names
-this repository and `site.yml` as its trusted publisher on npmjs.com,
-else with the repository's `NPM_TOKEN` secret. npm checks the provenance
-statement against each `package.json`'s `repository`, which `build.py`
-sets to this repository (`REPOSITORY`).
+time: `publish.py --publish --stage`. It authenticates with the
+repository's `NPM_DEPLOY_TOKEN` secret on git.deusch.me and stages each
+version with `npm stage publish`. A staged version goes live only after a
+maintainer approves it with 2FA, with `npm stage approve ID` or on
+npmjs.com. Until then the registry's latest version is the previous one,
+so a later run tries to stage the same version again: approve or reject
+a staged version before the next merge to `main`. The packages carry no
+provenance statement: npm's trusted publishing and `--provenance` need
+an OIDC token from GitHub Actions or GitLab CI, and Forgejo issues none.
+`publish.py` still accepts `--provenance` for a run on one of those.
 
 ## The site's layout
 
