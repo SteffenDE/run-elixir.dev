@@ -43,8 +43,9 @@ repository is a mirror and runs no CI.
 
 ## In browsers: Playwright (`app/test/e2e`)
 
-Use the repository's Playwright version and Docker image, pinned in
-the root's `package-lock.json` and `tests/run.sh`:
+Use the repository's Playwright version, pinned in the root's
+`package-lock.json`. `tests/run.sh` runs the matching
+`mcr.microsoft.com/playwright` Docker image:
 
 ```sh
 python3 -I runtime/build.py              # full build; see build.md for prerequisites

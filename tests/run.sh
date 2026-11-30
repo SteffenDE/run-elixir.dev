@@ -12,12 +12,18 @@
 # (docs/tailscale.md). Results and
 # traces go to target/tests/. Needs Docker (DOCKER, default
 # `sudo -n docker`) and the workspace's node_modules (npm ci at the root).
+# The Docker image matches the installed @playwright/test version.
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(dirname "$here")
+version=$(sed -n 's/^  "version": "\(.*\)",$/\1/p' "$root/node_modules/@playwright/test/package.json" 2>/dev/null)
+if [ -z "$version" ]; then
+  echo "tests/run.sh: @playwright/test is not installed; run npm ci at the repository root" >&2
+  exit 1
+fi
 mkdir -p "$root/target/tests"
 exec ${DOCKER:-sudo -n docker} run --rm --init --network host --ipc host --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -e SLOW="$SLOW" -e WORKERS="$WORKERS" -e PORT="$PORT" -e OUTPUT_DIR=/repo/target/tests \
   -e HEADSCALE_URL="$HEADSCALE_URL" -e HEADSCALE_API_KEY="$HEADSCALE_API_KEY" -e HEADSCALE_USER="$HEADSCALE_USER" \
-  -v "$root:/repo" -w /repo/app mcr.microsoft.com/playwright:v1.64.0-noble \
+  -v "$root:/repo" -w /repo/app "mcr.microsoft.com/playwright:v$version-noble" \
   npx playwright test "$@"
