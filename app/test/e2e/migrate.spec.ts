@@ -26,7 +26,8 @@ test('a project’s stores on its former origin move to the apex, and go from th
   // background (a new project's open does not), and marks it moved: done
   // first, so that it does not mark it again after the reset below.
   await page.waitForFunction(
-    (id) => (JSON.parse(localStorage.getItem('playground-moved') ?? '[]') as string[]).includes(id),
+    (project) =>
+      (JSON.parse(localStorage.getItem('playground-moved') ?? '[]') as string[]).includes(project),
     id,
   );
   // As the apex never had it: its stores gone, not marked moved.

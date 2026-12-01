@@ -116,6 +116,7 @@ function useSharedFile(path: string, editor: FileEditor | null, holder: HTMLElem
       useLive.getState().set({ detached: null });
       editor.setCarets([]);
     };
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- `files` is the signal.
   }, [path, editor, holder, files]);
   return binding;
 }

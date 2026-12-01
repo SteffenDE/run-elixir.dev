@@ -338,15 +338,15 @@ export function elixirPlayground(options: Options = {}): Plugin {
     ...(options.usercontent ? [tag('playground-usercontent', options.usercontent)] : []),
   ];
   // The shared domain's hosts, which dev and preview answer, locally.
-  const name = options.usercontent && hostOf(options.usercontent).split(':')[0];
-  const local = name ? name.endsWith('localhost') : false;
+  const hostname = options.usercontent && hostOf(options.usercontent).split(':')[0];
+  const local = hostname ? hostname.endsWith('localhost') : false;
   return {
     name: 'elixir-playground',
     config: () => ({
       ...(local
         ? {
-            server: { allowedHosts: [`.${name}`] },
-            preview: { allowedHosts: [`.${name}`] },
+            server: { allowedHosts: [`.${hostname}`] },
+            preview: { allowedHosts: [`.${hostname}`] },
           }
         : {}),
       // The api starts its apex worker from its own directory

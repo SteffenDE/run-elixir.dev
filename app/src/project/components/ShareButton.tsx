@@ -81,6 +81,7 @@ export function ShareButton({ project }: { project: HostProject }) {
     const width = element.getBoundingClientRect().width;
     element.style.top = `${anchor.bottom + 6}px`;
     element.style.left = `${Math.max(8, Math.min(anchor.right - width, innerWidth - width - 8))}px`;
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- `view` is the signal.
   }, [open, view]);
 
   const close = () => {

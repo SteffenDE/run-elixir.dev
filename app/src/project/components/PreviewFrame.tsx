@@ -1,5 +1,5 @@
 import { RiExternalLinkLine, RiRefreshLine } from '@remixicon/react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { shownAddress, typedPath } from '@/project/lib/address';
 
 interface Props {
@@ -43,11 +43,17 @@ export function PreviewFrame({
   const [typed, setTyped] = useState(shownAddress(port, path));
   // Where the preview is, for the path bar when the port changes.
   const [at, setAt] = useState(path);
-  useEffect(() => setTyped(shownAddress(port, at)), [port, at]);
+  // The path bar shows the preview's address again when the port or the
+  // location changes (set during render, as React advises for state that
+  // follows other state).
+  const [addressOf, setAddressOf] = useState({ port, at });
+  if (addressOf.port !== port || addressOf.at !== at) {
+    setAddressOf({ port, at });
+    setTyped(shownAddress(port, at));
+  }
   const frame = useRef<HTMLIFrameElement>(null);
   // Where a reload goes when the preview has not loaded anything yet.
   const fallback = useRef(path);
-  fallback.current = path;
   // With preview origins: the port the frame shows, the one it was sent to
   // and has not said it is at yet, and where it is.
   const shown = useRef<number | null>(null);
@@ -55,9 +61,14 @@ export function PreviewFrame({
   // The port last asked for.
   const asked = useRef<number | null>(null);
   const where = useRef(path);
-  where.current = at;
   const wanted = useRef(port);
-  wanted.current = port;
+  // The latest values, for the effects and callbacks below. A layout effect
+  // runs before them in each commit.
+  useLayoutEffect(() => {
+    fallback.current = path;
+    where.current = at;
+    wanted.current = port;
+  }, [path, at, port]);
 
   // Go to `rest` on `to`'s origin, once its relay is ready; `switched`: the
   // path bar or a link asked for that port (else the IDE's port, unless it
@@ -86,9 +97,13 @@ export function PreviewFrame({
     const origin = to === null ? null : (originOf?.(to) ?? null);
     if (origin === null || to === null) {
       frame.current.src = path;
+      // Records where the frame was just sent, so the path bar shows it
+      // before the page loads.
+      // oxlint-disable-next-line react/set-state-in-effect -- mirrors the iframe, an external system.
       if (!path.startsWith('/__playground/')) setAt(path);
       return;
     }
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- `navigation` is the signal.
     return go(to, switched ? (switched[2] ?? '/') : path, origin, !!switched);
     // oxlint-disable-next-line react/exhaustive-deps -- `navigation` is the signal.
   }, [navigation, path, running]);
@@ -100,7 +115,7 @@ export function PreviewFrame({
     const origin = originOf?.(port) ?? null;
     if (origin === null || asked.current === port) return;
     return go(port, '/', origin, false);
-    // oxlint-disable-next-line react/exhaustive-deps -- the port is the signal.
+    // oxlint-disable-next-line react/exhaustive-deps, react/exhaustive-effect-dependencies -- the port is the signal.
   }, [port, running]);
 
   // Where the preview's first frame is, as it says (on another origin, its

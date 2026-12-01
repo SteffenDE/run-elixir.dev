@@ -206,11 +206,11 @@ test('vite build prepares the Elixir builds below the elixir package, each on it
   });
   const elixir = join(root, 'dist', 'npm/@elixir-playground/elixir@3.0.0');
   expect(existsSync(join(elixir, 'prepare.js'))).toBe(true);
-  for (const [build, otp] of [
+  for (const [version, otp] of [
     ['1.20.4-otp-29', 'otp-29.1.2'],
     ['1.19.5-otp-28', 'otp-28.3'],
   ])
-    expect(JSON.parse(readFileSync(join(elixir, 'versions', build, 'fs.json'), 'utf8'))).toEqual({
+    expect(JSON.parse(readFileSync(join(elixir, 'versions', version, 'fs.json'), 'utf8'))).toEqual({
       otp: join(root, 'node_modules', '@elixir-playground', otp),
       archives: { phx_new: '1.8.16' },
     });
