@@ -148,7 +148,7 @@ COPY --from=sandbox-rootfs-build /output/ /
 # sandbox-netd runs next to the VM, so unlike the other artifacts it's built
 # for the host, which mix sandbox.setup passes, or for this image. Go
 # cross-compiles without cgo, so the build always runs natively.
-FROM --platform=$BUILDPLATFORM docker.io/golang:1.26.8-trixie AS sandbox-netd-build
+FROM --platform=$BUILDPLATFORM docker.io/golang:1.27.4-trixie AS sandbox-netd-build
 
 ARG TARGETARCH
 ARG TARGET_OS=linux
