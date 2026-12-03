@@ -46,12 +46,12 @@ defmodule Playground.MixProject do
       {:telemetry_metrics, "~> 1.0"},
       {:telemetry_poller, "~> 1.0"},
       {:jason, "~> 1.2"},
-      {:dns_cluster, "~> 0.2.0"},
+      {:dns_cluster, "~> 0.3.0"},
       {:bandit, "~> 1.5"},
       {:oban, "~> 2.24"},
-      {:hex_core, "~> 0.19"},
+      {:hex_core, "~> 0.21"},
       {:req, "~> 0.8-rc"},
-      {:req_llm, "~> 1.25.0"}
+      {:req_llm, "~> 1.31.0"}
     ]
   end
 
