@@ -50,7 +50,7 @@ defmodule Playground.MixProject do
       {:bandit, "~> 1.5"},
       {:oban, "~> 2.24"},
       {:hex_core, "~> 0.21"},
-      {:req, "~> 0.8-rc"},
+      {:req, "~> 0.7"},
       {:req_llm, "~> 1.31.0"}
     ]
   end
