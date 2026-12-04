@@ -34,7 +34,8 @@ defmodule Playground.Notifications.WebPushTest do
     Req.Test.expect(WebPush, fn conn ->
       assert conn.host == "push.example.com"
       assert conn.request_path == "/send/abc"
-      assert Plug.Conn.get_req_header(conn, "content-encoding") == ["aes128gcm"]
+      # Req 0.7's plug adapter removes content-encoding, so the test can't
+      # check it. Req 0.8 keeps encodings it doesn't decode.
       assert Plug.Conn.get_req_header(conn, "urgency") == ["high"]
 
       ["vapid t=" <> vapid] = Plug.Conn.get_req_header(conn, "authorization")
