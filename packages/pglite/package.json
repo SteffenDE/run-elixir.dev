@@ -16,7 +16,7 @@
     "format:check": "oxfmt --check src"
   },
   "dependencies": {
-    "@electric-sql/pglite": "0.5.7",
+    "@electric-sql/pglite": "0.6.3",
     "@elixir-playground/api": "*"
   }
 }
