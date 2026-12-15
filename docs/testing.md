@@ -45,7 +45,8 @@ repository is a mirror and runs no CI.
 
 Use the repository's Playwright version, pinned in the root's
 `package-lock.json`. `tests/run.sh` runs the matching
-`mcr.microsoft.com/playwright` Docker image:
+`mcr.microsoft.com/playwright` Docker image with `python3` added for
+`runtime/serve.py`:
 
 ```sh
 python3 -I runtime/build.py              # full build; see build.md for prerequisites
