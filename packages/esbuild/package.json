@@ -16,6 +16,6 @@
   },
   "dependencies": {
     "@elixir-playground/runtime": "*",
-    "esbuild-wasm": "0.25.4"
+    "esbuild-wasm": "0.28.2"
   }
 }
